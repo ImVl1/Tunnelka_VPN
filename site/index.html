@@ -7,14 +7,15 @@
   <meta name="description" content="Free, open-source VPN client for VLESS, VMess, Trojan, Shadowsocks, Hysteria2 and TUIC subscriptions with split tunneling. Windows and Android." />
   <meta name="color-scheme" content="dark" />
   <link rel="icon" href="icon.png" />
+  <link rel="stylesheet" href="fonts/type.css" />
   <style>
     @font-face { font-family: "Inter"; font-weight: 100 900; font-display: swap; src: url(fonts/inter-latin-wght-normal.woff2) format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
     @font-face { font-family: "Inter"; font-weight: 100 900; font-display: swap; src: url(fonts/inter-cyrillic-wght-normal.woff2) format("woff2"); unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116; }
     :root {
-      --bg: #070708; --text: #f5f5f6; --muted: #a1a1aa; --dim: #71717a;
+      --bg: #13131a; --text: #e4e1ec; --muted: #c6baba; --dim: #aaa1ac;
       --line: rgba(255,255,255,.08); --line-2: rgba(255,255,255,.14);
-      --card: rgba(255,255,255,.028); --card-2: rgba(255,255,255,.055);
-      --grad: linear-gradient(100deg, #ffb26b 0%, #c084fc 50%, #60a5fa 100%);
+      --card: #1f1f27; --card-2: #292932;
+      --grad: linear-gradient(100deg, #ffb68c, #d97736);
       color-scheme: dark;
     }
     * { box-sizing: border-box; }
@@ -33,7 +34,7 @@
     .glow .a { width: 1100px; height: 150px; right: -320px; top: 60px; transform: rotate(-28deg); opacity: .55;
       background: linear-gradient(90deg, transparent, rgba(255,164,92,.6), rgba(255,214,170,.35), transparent); }
     .glow .b { width: 900px; height: 160px; left: -380px; top: 520px; transform: rotate(-24deg); opacity: .45;
-      background: linear-gradient(90deg, transparent, rgba(91,155,255,.55), rgba(181,131,248,.4), transparent); }
+      background: linear-gradient(90deg, transparent, rgba(217,119,54,.16), rgba(255,182,140,.12), transparent); }
 
     /* шапка */
     header { display: flex; align-items: center; gap: 24px; padding: 20px 0; }
@@ -49,7 +50,7 @@
     .support-btn:hover { background: linear-gradient(100deg, rgba(255,164,92,.24), rgba(181,131,248,.2)); }
     .lang { display: inline-flex; padding: 3px; border: 1px solid var(--line-2); border-radius: 999px; background: var(--card); }
     .lang button { border: 0; background: none; color: var(--muted); font: 600 12.5px Inter, sans-serif; padding: 5px 11px; border-radius: 999px; cursor: pointer; }
-    .lang button.on { background: #fafafa; color: #0a0a0b; }
+    .lang button.on { background: #ffb68c; color: #0a0a0b; }
 
     /* первый экран */
     .hero { text-align: center; padding: 64px 0 40px; }
@@ -59,7 +60,7 @@
     }
     .badge i { width: 6px; height: 6px; border-radius: 50%; background: #4ade80; box-shadow: 0 0 8px #4ade80; }
     h1 { margin: 22px auto 0; font-size: clamp(40px, 7vw, 76px); line-height: 1.04; letter-spacing: -.045em; font-weight: 650; max-width: 14ch; }
-    h1 span { display: block; color: #8a8a93; font-weight: 500; }
+    h1 span { display: block; color: #ffb68c; font-weight: 500; }
     .lead { font-size: 18px; color: var(--muted); max-width: 54ch; margin: 22px auto 34px; }
     .cta { display: flex; justify-content: center; flex-wrap: wrap; gap: 12px; }
     .btn {
@@ -68,7 +69,7 @@
     }
     .btn:hover { background: rgba(255,255,255,.07); }
     .btn:active { transform: translateY(1px); }
-    .btn.primary { background: #fafafa; color: #0a0a0b; border-color: #fafafa; box-shadow: 0 10px 40px -10px rgba(255,255,255,.4); }
+    .btn.primary { background: #ffb68c; color: #0a0a0b; border-color: #ffb68c; box-shadow: 0 10px 40px -10px rgba(217,119,54,.18); }
     .btn svg { width: 18px; height: 18px; flex: none; }
     .btn small { font-weight: 450; opacity: .6; font-size: 13px; }
     .btn[aria-disabled="true"] { opacity: .55; pointer-events: none; }
@@ -87,7 +88,7 @@
     section.block { padding: 96px 0 0; }
     .eyebrow { text-align: center; color: var(--dim); font-size: 13px; letter-spacing: .08em; text-transform: uppercase; }
     h2 { text-align: center; font-size: clamp(30px, 4.5vw, 44px); letter-spacing: -.035em; line-height: 1.1; margin: 10px auto 40px; font-weight: 650; max-width: 20ch; }
-    h2 span { color: #8a8a93; font-weight: 500; }
+    h2 span { color: #ffb68c; font-weight: 500; }
     .bento { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
     .card {
       position: relative; border: 1px solid var(--line); border-radius: 18px; background: var(--card);
@@ -154,6 +155,43 @@
       .hero > :nth-child(4) { animation-delay: .18s; } .window { animation: rise .8s .25s ease both; }
       @keyframes rise { from { opacity: 0; transform: translateY(10px); } }
     }
+    :root { --muted: #dbc1b4; --dim: #dbc1b4; --line: #554339; --line-2: #a38c80; }
+    body, .lang button { font-family: Geist, Inter, sans-serif; }
+    h1,h2,.logo { font-family: "Space Grotesk", Geist, sans-serif; }
+    h1 { font-size: 40px; line-height: 46px; letter-spacing: -.5px; }
+    h2 { font-size: 28px; line-height: 34px; }
+    .release,.chip,.tag,.btn small { font-family: "Space Mono", monospace; }
+    .btn { border-radius: 999px; }
+    .card,.btn.primary,.support-btn,.window { box-shadow: none; }
+    .glow { display: none; }
+    @media(min-width:801px) {
+      .hero { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 24px; align-content: center; text-align: left; padding: 32px 0; }
+      .hero > :not(.window) { grid-column: 1; margin: 0; justify-self: start; }
+      .hero .window { grid-column: 2; grid-row: 1/6; align-self: center; margin: 0; }
+      .hero h1 { max-width: none; }
+      .hero .cta { justify-content: start; }
+    }
+    @media(max-width:800px) { h1 { font-size: 30px; line-height: 36px; letter-spacing: -.25px; } }
+    .client-preview { display: grid; gap: 16px; width: 100%; padding: 24px; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 24px; }
+    .preview-row,.preview-rules > div { display: flex; gap: 8px; justify-content: space-between; align-items: center; }
+    .client-preview strong { font: 600 28px/34px "Space Grotesk", Geist, sans-serif; }
+    .client-preview code,.client-preview small { font: 11px/16px "Space Mono",monospace; }
+    .client-preview small { display: block; margin-top: 4px; color: var(--muted); }
+    .preview-row > code { color: #c7bfff; }
+    .connected { display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 999px; font-size: 11px; color: #6bff8f; background: #005321; }
+    .connected i { width: 8px; height: 8px; border-radius: 50%; background: #4ae176; }
+    .preview-sub,.preview-rules > div { padding: 12px; border: 1px solid var(--line); background: #1b1b23; border-radius: 12px; }
+    .preview-sub progress { display: block; width: 100%; height: 6px; margin-top: 8px; border: 0; }
+    .preview-sub progress::-webkit-progress-bar { background: #34343d; border-radius: 9px; }
+    .preview-sub progress::-webkit-progress-value { background: #ffb68c; border-radius: 9px; }
+    .preview-sub code { color: #ffb68c; }
+    .preview-rules { display: grid; grid-template-columns: repeat(2,1fr); gap: 8px; font-size: 12px; }
+    .preview-rules code { color: #4ae176; }
+    @media(min-width:861px) {
+      .hero { grid-template-columns: 7fr 5fr; }
+      section.block { padding-top: 32px; margin-top: 32px; border-top: 1px solid var(--line); }
+      .block > h2,.eyebrow { text-align: left; max-width: none; margin-left: 0; }
+    }
   </style>
 </head>
 <body>
@@ -187,10 +225,15 @@
         </a>
       </div>
       <p class="release" id="release"></p>
-      <div class="window">
-        <div class="bar"><i></i><i></i><i></i></div>
-        <img src="screenshots/windows-home.png" alt="Tunnelka for Windows" data-alt="altWin" />
-      </div>
+      <figure class="window client-preview" aria-label="Tunnelka VPN">
+        <div class="preview-row"><span class="connected"><i></i><span data-t="f2b">Connected</span></span><code>TUN</code></div>
+        <div><strong>Amsterdam · NL-01</strong><small>VLESS REALITY · 24 ms · Auto+</small></div>
+        <div class="preview-sub">
+          <div class="preview-row"><b>Marzban Primary</b><code>42.8 / 100 GB</code></div>
+          <progress value="42.8" max="100" aria-label="Marzban Primary"></progress>
+        </div>
+        <div class="preview-rules"><div>Kill switch <code>ON</code></div><div>Direct .ru <code>ON</code></div></div>
+      </figure>
     </section>
 
     <section class="block" id="features">

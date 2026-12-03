@@ -100,7 +100,23 @@ function show(v) {
   render();
 }
 $$("nav button").forEach((b) => (b.onclick = () => show(b.dataset.view)));
-$("#current-server").onclick = () => show("servers");
+$("#home-scan").onclick = () => { show("servers"); $("#scan-btn").click(); };
+$("#home-sub").onclick = $("#current-server").onclick = $("#home-all").onclick = () => show("servers");
+$("#home-add").onclick = () => { show("servers"); $("#add-input").focus(); };
+$("#home-kill").onchange = e => editSetting("kill_switch", e.target.checked);
+$("#home-lan").onchange = e => editSetting("allow_lan", e.target.checked);
+$("#home-ru").onchange = e => {
+  splitDraft ??= structuredClone(settingsEdits.split ?? data.settings.split);
+  splitDraft.ru_direct = e.target.checked;
+  editSetting("split", structuredClone(splitDraft));
+};
+$("#home-ping").onclick = () => runPing(activeSub);
+$("#home-server-list").onclick = async (event) => {
+  const card = event.target.closest("[data-server]");
+  if (!card) return;
+  status = await call("select_server", { id: card.dataset.server });
+  await reload();
+};
 
 // ---------------------------------------------------------------------------
 // главный экран
@@ -118,8 +134,8 @@ function renderHome() {
   document.body.classList.toggle("on", on && !paused);
   document.body.classList.toggle("busy", busy);
   document.body.classList.toggle("paused", paused);
-  $("#power").setAttribute("aria-label", on && !paused ? "Отключить" : "Подключить");
-  $("#state-title").textContent = busy ? "Подключение…" : paused ? "Пауза" : on ? "Подключено" : "Не подключено";
+  $("#power").disabled = busy;
+  $("#power span").textContent = busy ? "Подключение…" : paused ? "Продолжить" : on ? "Отключить" : "Подключить";
   $("#state-pill-text").textContent = busy ? "Подключение" : paused ? "VPN на паузе"
     : on ? (status.checking ? "Проверяю соединение…" : "Защищено") : "Не подключено";
   const sub = $("#state-sub");
@@ -137,14 +153,14 @@ function renderHome() {
     sub.textContent = "Интернет заблокирован kill switch. Подключитесь или нажмите «Разблокировать интернет»";
     sub.classList.add("error");
   } else if (paused) {
-    sub.textContent = "Трафик идёт напрямую. Нажмите на тоннель, чтобы продолжить";
+    sub.textContent = "Трафик идёт напрямую";
   } else if (on) {
     sub.textContent = isAndroid() ? "Трафик телефона идёт через VPN"
       : status.mode === "tun" ? "Весь трафик компьютера идёт через VPN" : `Системный прокси 127.0.0.1:${status.mixed_port}`;
   } else if (busy) {
     sub.textContent = "Запускаю ядро и проверяю сервер";
   } else {
-    sub.textContent = "Нажмите на тоннель, чтобы подключиться";
+    sub.textContent = "Трафик идёт напрямую";
   }
   $("#stats").hidden = !on || paused;
   const exit = $("#exit-info");
@@ -155,6 +171,17 @@ function renderHome() {
   notice.textContent = status?.notice ?? "";
   $("#unblock").hidden = on || !status?.kill_switch_active;
   $("#current-name").textContent = status?.selected_name ?? "Не выбран — добавьте подписку";
+  if (!data) return;
+  $("#home-kill").checked = settingsEdits.kill_switch ?? data.settings.kill_switch;
+  $("#home-lan").checked = settingsEdits.allow_lan ?? data.settings.allow_lan;
+  $("#home-ru").checked = (settingsEdits.split ?? data.settings.split).ru_direct;
+  const subGroup = data?.subscriptions.find(s => s.id === activeSub);
+  $("#home-sub span").textContent = subGroup?.name ?? "Подписки";
+  const selected = subGroup?.servers.find(s => s.id === data.selected);
+  const protocol = $("#home-protocol");
+  protocol.textContent = selected ? [selected.protocol, selected.transport].filter(Boolean).join(" · ") : status?.selected_protocol ?? "";
+  protocol.hidden = !protocol.textContent;
+  $("#home-ping").disabled = pingRunning || !subGroup?.servers.length;
   const mode = settingsEdits.mode ?? data?.settings.mode ?? "tun";
   $$("[data-mode]").forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
   $("#mode-hint").textContent = MODE_HINT[mode];
@@ -237,6 +264,16 @@ function pingHtml(id) {
   }
   return { cls: "", text: pingBusy.has(id) ? "…" : "" };
 }
+function renderHomeServers() {
+  const group = data.subscriptions.find(s => s.id === activeSub);
+  const servers = (group?.servers ?? []).slice(0, 6);
+  $("#home-server-list").innerHTML = servers.map(s => `
+    <button type="button" class="server-tile" data-server="${esc(s.id)}" aria-pressed="${s.id === data.selected}" ${s.outbound || s.xray ? "" : "disabled"}>
+      <span><b>${esc(s.name)}</b><small>${esc([s.protocol, s.transport].filter(Boolean).join(" · "))}</small></span>
+      ${pingCell(s)}
+    </button>`).join("") || '<p class="hint">Добавьте подписку, чтобы здесь появились серверы.</p>';
+}
+
 function pingCell(s) {
   const p = pingHtml(s.id);
   return `<span class="ping ${p.cls}" data-ping="${esc(s.id)}">${esc(p.text)}</span>`;
@@ -272,7 +309,10 @@ function renderServers() {
         <span class="srv-body"><span class="name"><b>Автовыбор+</b><small>лучший сервер из всех подписок</small></span></span>
       </div>` : "";
   $("#sub-tabs").innerHTML = subs
-    .map((s) => `<button data-sub="${esc(s.id)}" class="${s.id === activeSub ? "active" : ""}">${esc(s.name)} <span class="muted">${s.servers.length}</span></button>`)
+    .map((s) => `<button data-sub="${esc(s.id)}" aria-pressed="${s.id === activeSub}" class="${s.id === activeSub ? "active" : ""}">
+      <span class="subscription-name">${esc(s.name)}</span><small>${s.servers.length} серверов</small>
+      ${s.info?.total ? `<small>${bytes(s.info.upload + s.info.download)} / ${bytes(s.info.total)}</small>` : ""}
+    </button>`)
     .join("");
   $$("#sub-tabs button").forEach((b) => (b.onclick = () => { activeSub = b.dataset.sub; renderServers(); }));
 
@@ -380,6 +420,7 @@ async function runPing(subId) {
     clearInterval(timer);
     pingRunning = false;
     pingBusy = new Set();
+    paintPings();
     if (view === "servers") renderServers();
   }
 }
@@ -1307,7 +1348,7 @@ $("#logs-clear").onclick = async () => { await invoke("clear_logs"); loadLogs();
 
 function render() {
   if (!data) return;
-  if (view === "home") renderHome();
+  if (view === "home") { renderHome(); renderHomeServers(); }
   if (view === "servers") renderServers();
   if (view === "split") renderSplit();
   if (view === "settings") renderSettings();

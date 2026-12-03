@@ -790,7 +790,7 @@ class TunnelkaVpnService : VpnService() {
             PendingIntent.getActivity(this, 0, it, PendingIntent.FLAG_IMMUTABLE)
         }
         val b = NotificationCompat.Builder(this, if (show) CHANNEL else CHANNEL_QUIET)
-            .setSmallIcon(R.drawable.ic_tunnelka)
+            .setSmallIcon(if (state == State.RUNNING) R.drawable.ic_tunnelka else R.drawable.ic_tunnelka_off)
             .setContentTitle(title)
             .setContentText(server ?: "Tunnelka")
             .setOngoing(true)

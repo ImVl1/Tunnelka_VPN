@@ -68,6 +68,7 @@ class TunnelkaTileService : TileService() {
         } else {
             Tile.STATE_ACTIVE
         }
+        tile.icon = android.graphics.drawable.Icon.createWithResource(this, if (st == TunnelkaVpnService.State.RUNNING) R.drawable.ic_tunnelka else R.drawable.ic_tunnelka_off)
         tile.label = "Tunnelka"
         if (Build.VERSION.SDK_INT >= 29) {
             tile.subtitle = when (st) {

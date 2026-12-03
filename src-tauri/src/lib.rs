@@ -316,7 +316,10 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let sep = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show, &toggle, &sep, &quit])?;
-    let mut builder = TrayIconBuilder::with_id("main")
+    let off = tauri::image::Image::new(include_bytes!("../icons/tray-off.rgba"), 32, 32);
+    let on = tauri::image::Image::new(include_bytes!("../icons/tray-on.rgba"), 32, 32);
+    let tray = TrayIconBuilder::with_id("main")
+        .icon(off.clone())
         .tooltip("Tunnelka")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -345,11 +348,22 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             {
                 show_main(tray.app_handle());
             }
-        });
-    if let Some(icon) = app.default_window_icon() {
-        builder = builder.icon(icon.clone());
-    }
-    builder.build(app)?;
+        })
+        .build(app)?;
+    let engine = app.state::<Arc<Engine>>().inner().clone();
+    tauri::async_runtime::spawn(async move {
+        let mut shown = false;
+        loop {
+            let running = engine.is_running();
+            if running != shown {
+                let icon = if running { &on } else { &off };
+                if tray.set_icon(Some(icon.clone())).is_ok() {
+                    shown = running;
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    });
     Ok(())
 }
 
