@@ -1008,7 +1008,12 @@ impl Engine {
             rt.monitor_at = at;
             if let Some(n) = v["notice"].as_str().filter(|n| !n.is_empty()) {
                 rt.notice = Some(n.to_string());
+                rt.health_notice = true;
                 self.log(format!("[vpn] {n}"));
+            } else if v["clear"].as_bool() == Some(true) && rt.health_notice {
+                // Сервис снова получил ответ от сервера: предупреждение устарело.
+                rt.notice = None;
+                rt.health_notice = false;
             }
             if v["switched"].as_bool() == Some(true) {
                 rt.exit = None;
@@ -1595,7 +1600,7 @@ impl Engine {
             }
         };
         if !ok && self.same_gen(gen) {
-            ok = self.server_delay(TAG_PROXY).await.is_some();
+            ok = self.server_alive(gen).await;
         }
         if !self.same_gen(gen) {
             done(&self);
@@ -1613,6 +1618,9 @@ impl Engine {
             if self.recover(gen, true).await && self.same_gen(gen) {
                 done(&self);
                 self.check_exit().await;
+            } else if PLATFORM == Platform::Android {
+                done(&self);
+                self.watch_notice(gen).await;
             }
         } else {
             done(&self);
@@ -2020,6 +2028,42 @@ impl Engine {
         proxy_delay(&self.http, &base, &secret, tag, 3500).await
     }
 
+    /// Отвечает ли выбранный сервер. Одной неудачной проверки мало: сразу после
+    /// запуска ядро ещё узнаёт адрес сервера и устанавливает первое соединение,
+    /// поэтому до вывода «не отвечает» проверка повторяется с паузами.
+    async fn server_alive(&self, gen: u64) -> bool {
+        for attempt in 0..3 {
+            if attempt > 0 {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                if !self.same_gen(gen) {
+                    return false;
+                }
+            }
+            let (base, secret) = self.clash_base();
+            if proxy_delay(&self.http, &base, &secret, TAG_PROXY, 5000).await.is_some() {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Android: после предупреждения «не отвечает» ещё несколько минут
+    /// перепроверяет сервер и убирает предупреждение, если связь есть.
+    /// (На Windows это делает постоянное наблюдение `monitor`.)
+    async fn watch_notice(&self, gen: u64) {
+        for _ in 0..20 {
+            tokio::time::sleep(Duration::from_secs(15)).await;
+            if !self.same_gen(gen) || !self.rt.lock().unwrap().health_notice {
+                return;
+            }
+            if self.server_delay(TAG_PROXY).await.is_some() {
+                self.log("[app] сервер снова отвечает");
+                self.clear_health_notice();
+                return;
+            }
+        }
+    }
+
     /// Узнаёт, с каким IP сайты видят пользователя через VPN, — чтобы это было
     /// видно на главном экране. Если IP российский, а выбран зарубежный сервер,
     /// предупреждает.
@@ -2325,6 +2369,18 @@ impl Engine {
     async fn clash_put(&self, group: &str, tag: &str) -> Result<(), String> {
         let (base, secret) = self.clash_base();
         clash_put_at(&self.http, &base, &secret, group, tag).await
+    }
+
+    /// Задержка через работающее подключение, мс (для главного экрана).
+    pub async fn current_delay(&self) -> Option<i64> {
+        {
+            let mut rt = self.rt.lock().unwrap();
+            self.reap(&mut rt);
+            if !Self::live(&rt) || rt.paused || rt.busy {
+                return None;
+            }
+        }
+        self.server_delay(TAG_PROXY).await
     }
 
     pub async fn traffic(&self) -> Option<Traffic> {
@@ -2860,9 +2916,29 @@ fn endpoint_of(s: &Server, best: Option<&str>) -> (String, u16, String) {
     }
 }
 
-/// Задержка через outbound (сервер или группу) по Clash API, мс.
+/// Запасной адрес проверки: если gstatic.com не ответил через сервер (медленный
+/// первый TLS-запрос, сбой у Google), это ещё не значит, что сервер не работает.
+const URL_TEST_ALT: &str = "http://cp.cloudflare.com/generate_204";
+
+/// Задержка через outbound по Clash API, мс: сначала основной адрес, при
+/// неудаче — запасной. Так один сбойный адрес не делает сервер «нерабочим».
 async fn proxy_delay(http: &reqwest::Client, base: &str, secret: &str, tag: &str, timeout_ms: u32) -> Option<i64> {
-    let url = format!("{base}/proxies/{}/delay?timeout={timeout_ms}&url={URL_TEST}", enc(tag));
+    match proxy_delay_url(http, base, secret, tag, timeout_ms, URL_TEST).await {
+        Some(ms) => Some(ms),
+        None => proxy_delay_url(http, base, secret, tag, timeout_ms, URL_TEST_ALT).await,
+    }
+}
+
+/// Задержка через outbound (сервер или группу) по Clash API до адреса `test`, мс.
+async fn proxy_delay_url(
+    http: &reqwest::Client,
+    base: &str,
+    secret: &str,
+    tag: &str,
+    timeout_ms: u32,
+    test: &str,
+) -> Option<i64> {
+    let url = format!("{base}/proxies/{}/delay?timeout={timeout_ms}&url={}", enc(tag), enc(test));
     let v: serde_json::Value = http
         .get(url)
         .bearer_auth(secret)

@@ -108,6 +108,11 @@ async fn traffic(e: E<'_>) -> Result<Option<Traffic>, String> {
 }
 
 #[tauri::command]
+async fn current_delay(e: E<'_>) -> Result<Option<i64>, String> {
+    Ok(e.current_delay().await)
+}
+
+#[tauri::command]
 fn logs(e: E<'_>) -> Vec<String> {
     e.logs()
 }
@@ -470,6 +475,7 @@ pub fn run() {
             save_settings,
             ping,
             traffic,
+            current_delay,
             logs,
             clear_logs,
             list_apps,

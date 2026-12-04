@@ -531,10 +531,17 @@ class TunnelkaVpnService : VpnService() {
                     first = false
                     if (state != State.RUNNING) continue
                     val c = clash() ?: continue
-                    if (delay(c, "proxy", 3500) > 0) continue
-                    Thread.sleep(800)
+                    if (alive(c)) {
+                        // Связь вернулась — убираем устаревшее предупреждение «не отвечает».
+                        if (failureReported) {
+                            failureReported = false
+                            clearReport()
+                        }
+                        continue
+                    }
+                    Thread.sleep(2_000)
                     if (state != State.RUNNING) continue
-                    if (delay(c, "proxy", 3500) > 0) continue
+                    if (alive(c)) continue
                     // Пропал интернет у самого телефона — менять сервер бесполезно.
                     if (!ownInternet()) continue
                     Log.w(TAG, "сервер перестал отвечать")
@@ -579,13 +586,37 @@ class TunnelkaVpnService : VpnService() {
     }
 
     private val testUrl = "https://www.gstatic.com/generate_204"
+    /** Запасной адрес: один сбойный адрес проверки ещё не значит, что сервер не работает. */
+    private val testUrlAlt = "http://cp.cloudflare.com/generate_204"
 
-    /** Задержка через сервер или группу, мс; 0 — нет ответа. */
+    /** Задержка через сервер или группу, мс; 0 — нет ответа ни по одному адресу. */
     private fun delay(c: Clash, tag: String, timeoutMs: Int): Int {
-        val r = http(c, "GET", "/proxies/${enc(tag)}/delay?timeout=$timeoutMs&url=${enc(testUrl)}", null, timeoutMs + 2000)
+        val ms = delayUrl(c, tag, timeoutMs, testUrl)
+        return if (ms > 0) ms else delayUrl(c, tag, timeoutMs, testUrlAlt)
+    }
+
+    private fun delayUrl(c: Clash, tag: String, timeoutMs: Int, url: String): Int {
+        val r = http(c, "GET", "/proxies/${enc(tag)}/delay?timeout=$timeoutMs&url=${enc(url)}", null, timeoutMs + 2000)
             ?: return 0
         if (r.first != 200) return 0
         return try { JSONObject(r.second).optInt("delay", 0) } catch (_: Exception) { 0 }
+    }
+
+    /** Работает ли выбранный сервер (с увеличенным временем ожидания). */
+    private fun alive(c: Clash): Boolean = delay(c, "proxy", 5000) > 0
+
+    /** Сообщено ли приложению, что сервер не отвечает. */
+    @Volatile private var failureReported = false
+
+    /** Сообщает приложению, что сервер снова отвечает. */
+    private fun clearReport() {
+        val dir = profile?.optString("workDir")?.takeIf { it.isNotEmpty() } ?: return
+        try {
+            File(dir, "monitor.json").writeText(
+                JSONObject().put("at", System.currentTimeMillis()).put("clear", true).toString()
+            )
+        } catch (_: Exception) {
+        }
     }
 
     private fun select(c: Clash, group: String, tag: String): Boolean =
@@ -687,6 +718,7 @@ class TunnelkaVpnService : VpnService() {
     /** Сообщает приложению о переключении (оно прочитает файл, когда откроется). */
     private fun report(selected: String?, notice: String, switched: Boolean) {
         Log.i(TAG, notice)
+        failureReported = true
         val dir = profile?.optString("workDir")?.takeIf { it.isNotEmpty() } ?: return
         try {
             val o = JSONObject()

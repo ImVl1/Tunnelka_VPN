@@ -101,8 +101,17 @@ function show(v) {
 }
 $$("nav button").forEach((b) => (b.onclick = () => show(b.dataset.view)));
 $("#home-scan").onclick = () => { show("servers"); $("#scan-btn").click(); };
-$("#home-sub").onclick = $("#current-server").onclick = $("#home-all").onclick = () => show("servers");
-$("#home-add").onclick = () => { show("servers"); $("#add-input").focus(); };
+$("#home-sub").onclick = $("#current-server").onclick = () => show("servers");
+const goAdd = () => { show("servers"); $("#add-input").focus(); };
+$("#home-add").onclick = $("#home-add-icon").onclick = goAdd;
+$("#open-logs").onclick = () => show("logs");
+$("#home-refresh").onclick = async () => {
+  if (!activeSub) return;
+  const b = $("#home-refresh");
+  b.classList.add("busy");
+  try { await call("update_subscription", { id: activeSub }, "Подписка обновлена"); }
+  finally { b.classList.remove("busy"); await reload(); }
+};
 $("#home-kill").onchange = e => editSetting("kill_switch", e.target.checked);
 $("#home-lan").onchange = e => editSetting("allow_lan", e.target.checked);
 $("#home-ru").onchange = e => {
@@ -111,21 +120,33 @@ $("#home-ru").onchange = e => {
   editSetting("split", structuredClone(splitDraft));
 };
 $("#home-ping").onclick = () => runPing(activeSub);
-$("#home-server-list").onclick = async (event) => {
-  const card = event.target.closest("[data-server]");
-  if (!card) return;
-  status = await call("select_server", { id: card.dataset.server });
+// Выбор сервера — делегирование для всех списков серверов.
+async function pickServer(id) {
+  status = await call("select_server", { id });
   await reload();
-};
+}
+for (const sel of ["#home-server-list", "#server-list", "#auto-all"]) {
+  const box = $(sel);
+  box.addEventListener("click", async (e) => {
+    if (e.target.closest("[data-del]")) return;
+    const tile = e.target.closest("[data-server]");
+    if (!tile || tile.classList.contains("disabled")) return;
+    await pickServer(tile.dataset.server);
+  });
+  box.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const tile = e.target.closest("[data-server]");
+    if (!tile || e.target.closest("[data-del]")) return;
+    e.preventDefault();
+    tile.click();
+  });
+}
 
 // ---------------------------------------------------------------------------
 // главный экран
 // ---------------------------------------------------------------------------
 
-const MODE_HINT = {
-  tun: "Весь трафик компьютера идёт через виртуальный адаптер. Работает для любых программ, нужны права администратора.",
-  proxy: "Windows направляет через VPN только программы, которые используют системный прокси (браузеры, большинство приложений).",
-};
+let lastUptime = null;
 
 function renderHome() {
   const on = !!status?.running;
@@ -155,14 +176,14 @@ function renderHome() {
   } else if (paused) {
     sub.textContent = "Трафик идёт напрямую";
   } else if (on) {
-    sub.textContent = isAndroid() ? "Трафик телефона идёт через VPN"
-      : status.mode === "tun" ? "Весь трафик компьютера идёт через VPN" : `Системный прокси 127.0.0.1:${status.mixed_port}`;
+    sub.textContent = (isAndroid() ? "Трафик телефона идёт через VPN"
+      : status.mode === "tun" ? "Весь трафик компьютера идёт через VPN" : `Системный прокси 127.0.0.1:${status.mixed_port}`)
+      + (lastUptime ? ` · ${lastUptime}` : "");
   } else if (busy) {
     sub.textContent = "Запускаю ядро и проверяю сервер";
   } else {
     sub.textContent = "Трафик идёт напрямую";
   }
-  $("#stats").hidden = !on || paused;
   const exit = $("#exit-info");
   exit.hidden = !(on && !paused && status?.exit_ip);
   exit.textContent = status?.exit_ip ? `${status.exit_ip}${status.exit_place ? ` · ${status.exit_place}` : ""}` : "";
@@ -176,15 +197,29 @@ function renderHome() {
   $("#home-lan").checked = settingsEdits.allow_lan ?? data.settings.allow_lan;
   $("#home-ru").checked = (settingsEdits.split ?? data.settings.split).ru_direct;
   const subGroup = data?.subscriptions.find(s => s.id === activeSub);
-  $("#home-sub span").textContent = subGroup?.name ?? "Подписки";
+  $("#home-sub-name").textContent = subGroup?.name ?? "Подписки";
+  $("#appbar-sub").textContent = subGroup?.name ?? "";
+  const info = subGroup?.info;
+  const quotaText = info ? `${bytes(info.upload + info.download)}${info.total ? ` / ${bytes(info.total)}` : ""}` : "";
+  $("#home-sub-meta").textContent = info
+    ? [quotaText, info.expire ? `до ${new Date(info.expire * 1000).toLocaleDateString("ru-RU")}` : ""].filter(Boolean).join(" · ")
+    : "";
   const selected = subGroup?.servers.find(s => s.id === data.selected);
   const protocol = $("#home-protocol");
   protocol.textContent = selected ? [selected.protocol, selected.transport].filter(Boolean).join(" · ") : status?.selected_protocol ?? "";
   protocol.hidden = !protocol.textContent;
   $("#home-ping").disabled = pingRunning || !subGroup?.servers.length;
+  const pingBtn = $("#ping-btn");
+  if (pingBtn) pingBtn.disabled = pingRunning || !subGroup?.servers.length;
+  // телеметрия: задержка выбранного сервера, скорость и трафик
+  const lat = $("#latency");
+  const lp = data?.selected && data.selected in pings ? pingHtml(data.selected) : null;
+  lat.textContent = lp?.text || "—";
+  lat.className = `mono big-num ${lp?.cls ?? ""}`.trim();
+  if (!on || paused) $("#down").textContent = $("#up").textContent = $("#throughput").textContent = "—";
+  $("#quota").textContent = quotaText || "—";
   const mode = settingsEdits.mode ?? data?.settings.mode ?? "tun";
   $$("[data-mode]").forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
-  $("#mode-hint").textContent = MODE_HINT[mode];
   renderSideOnly();
 }
 
@@ -218,15 +253,18 @@ async function poll() {
   try {
     status = await invoke("status");
     if (status.running && !status.paused) {
-      $("#uptime").textContent = duration(Math.max(0, Math.floor(Date.now() / 1000) - status.started_at));
+      lastUptime = duration(Math.max(0, Math.floor(Date.now() / 1000) - status.started_at));
       const tr = await invoke("traffic");
       if (tr) {
         const t = performance.now();
         if (lastTraffic) {
           const dt = (t - lastTraffic.t) / 1000;
           if (dt >= 0.2) {
-            $("#down").textContent = `${bytes(Math.max(0, tr.down - lastTraffic.down) / dt)}/с`;
-            $("#up").textContent = `${bytes(Math.max(0, tr.up - lastTraffic.up) / dt)}/с`;
+            const downText = `${bytes(Math.max(0, tr.down - lastTraffic.down) / dt)}/с`;
+            const upText = `${bytes(Math.max(0, tr.up - lastTraffic.up) / dt)}/с`;
+            $("#down").textContent = downText;
+            $("#up").textContent = upText;
+            $("#throughput").textContent = `${downText} / ${upText}`;
           }
         }
         lastTraffic = { ...tr, t };
@@ -235,6 +273,7 @@ async function poll() {
       }
     } else {
       lastTraffic = null;
+      lastUptime = null;
     }
     if (view === "home") renderHome(); else renderSideOnly();
     if (view === "settings" && isAndroid() && ++batteryTick % 5 === 0) renderBattery();
@@ -246,9 +285,12 @@ async function poll() {
 function renderSideOnly() {
   const foot = $("#side-status");
   const on = !!status?.running && !status?.paused;
-  foot.querySelector("span").textContent = status?.paused ? "Пауза" : on ? `Подключено · ${status.selected_name ?? ""}` : "Не подключено";
   foot.classList.toggle("on", on);
+  foot.classList.toggle("busy", !!status?.busy);
   document.body.classList.toggle("on", on);
+  $("#side-note").textContent = status?.paused ? "Пауза"
+    : on ? `Подключено · ${status.selected_name ?? ""}`
+    : status?.busy ? "Подключение…" : "Не подключено";
 }
 
 // ---------------------------------------------------------------------------
@@ -264,14 +306,33 @@ function pingHtml(id) {
   }
   return { cls: "", text: pingBusy.has(id) ? "…" : "" };
 }
+/** Плитка сервера в сетке .tile-grid. */
+function serverTileHtml(s, group) {
+  const ok = !!(s.outbound || s.xray);
+  const sel = data.selected === s.id;
+  return `
+    <div class="tile ${sel ? "sel" : ""} ${ok ? "" : "disabled"}" data-server="${esc(s.id)}" role="button" tabindex="${ok ? "0" : "-1"}" ${ok ? "" : `title="${esc(s.error ?? "")}"`}>
+      <span class="tile-body">
+        <span class="tile-name"><b>${esc(s.name)}</b>${ok && sel ? '<i class="dot"></i>' : ""}</span>
+        ${ok
+          ? `<small>${esc([s.protocol, s.transport].filter(Boolean).join(" · "))}${s.xray && !s.outbound ? ' <b class="xr" title="Работает через ядро Xray">Xray</b>' : ""}</small>`
+          : `<small class="err">${esc(s.error ?? "Сервер недоступен")}</small>`}
+      </span>
+      <span class="tile-end">
+        ${ok ? pingCell(s) : ""}
+        ${group?.id === "manual" ? `<button type="button" class="icon-btn ghost del" data-del="${esc(s.id)}" title="Удалить сервер" aria-label="Удалить сервер"><i class="symbol">close</i></button>` : ""}
+      </span>
+    </div>`;
+}
+
 function renderHomeServers() {
   const group = data.subscriptions.find(s => s.id === activeSub);
   const servers = (group?.servers ?? []).slice(0, 6);
-  $("#home-server-list").innerHTML = servers.map(s => `
-    <button type="button" class="server-tile" data-server="${esc(s.id)}" aria-pressed="${s.id === data.selected}" ${s.outbound || s.xray ? "" : "disabled"}>
-      <span><b>${esc(s.name)}</b><small>${esc([s.protocol, s.transport].filter(Boolean).join(" · "))}</small></span>
-      ${pingCell(s)}
-    </button>`).join("") || '<p class="hint">Добавьте подписку, чтобы здесь появились серверы.</p>';
+  $("#home-server-list").innerHTML = servers.map((s) => serverTileHtml(s)).join("")
+    || '<div class="empty">Добавьте подписку, чтобы здесь появились серверы.</div>';
+  const chip = $("#home-auto");
+  chip.hidden = !(usableCount() > 1);
+  chip.classList.toggle("active", data.selected === "auto+");
 }
 
 function pingCell(s) {
@@ -297,108 +358,99 @@ function matchingServers(sub, query) {
   });
 }
 $("#server-search").oninput = renderServers;
+$("#ping-btn").onclick = () => { if (activeSub) runPing(activeSub); };
+$("#home-auto").onclick = () => pickServer("auto+");
 
-function renderServers() {
-  const subs = data.subscriptions;
-  const query = $("#server-search").value.trim();
-  for (const id of ["#auto-all", "#sub-tabs", "#sub-card"]) $(id).hidden = !!query;
-  // «Автовыбор+» — поверх всех подписок.
-  $("#auto-all").innerHTML = usableCount() > 1 ? `
-      <div class="srv plus ${data.selected === "auto+" ? "sel" : ""}" data-id="auto+" role="button" tabindex="0">
-        <span class="dot"></span>
-        <span class="srv-body"><span class="name"><b>Автовыбор+</b><small>лучший сервер из всех подписок</small></span></span>
-      </div>` : "";
-  $("#sub-tabs").innerHTML = subs
-    .map((s) => `<button data-sub="${esc(s.id)}" aria-pressed="${s.id === activeSub}" class="${s.id === activeSub ? "active" : ""}">
-      <span class="subscription-name">${esc(s.name)}</span><small>${s.servers.length} серверов</small>
-      ${s.info?.total ? `<small>${bytes(s.info.upload + s.info.download)} / ${bytes(s.info.total)}</small>` : ""}
-    </button>`)
-    .join("");
-  $$("#sub-tabs button").forEach((b) => (b.onclick = () => { activeSub = b.dataset.sub; renderServers(); }));
-
-  const sub = subs.find((s) => s.id === activeSub);
-  if (!sub) {
-    $("#sub-card").innerHTML = "";
-    $("#server-list").innerHTML = `<div class="empty">Добавьте ссылку на подписку из бота или личного кабинета вашего VPN — серверы появятся здесь.</div>`;
-    return;
-  }
-
-  // карточка подписки
+/** Карточка подписки в сетке .sub-grid. */
+function subCardHtml(sub) {
   const info = sub.info;
   const meta = [];
   if (info) {
     const used = info.upload + info.download;
-    meta.push(info.total ? `${bytes(used)} из ${bytes(info.total)}` : `${bytes(used)} использовано, безлимит`);
+    meta.push(info.total ? `${bytes(used)} / ${bytes(info.total)}` : `${bytes(used)} · безлимит`);
     if (info.expire) {
       const d = new Date(info.expire * 1000);
-      const days = Math.ceil((info.expire * 1000 - Date.now()) / 86400000);
+      const days = Math.ceil((info.expire - Date.now()) / 86400000);
       meta.push(days >= 0 ? `до ${d.toLocaleDateString("ru-RU")} (${days} дн.)` : `истекла ${d.toLocaleDateString("ru-RU")}`);
     } else meta.push("бессрочно");
   }
   if (sub.url && sub.updated_at) meta.push(`обновлена ${new Date(sub.updated_at * 1000).toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "short" })}`);
   const pct = info?.total ? Math.min(100, ((info.upload + info.download) / info.total) * 100) : null;
-  $("#sub-card").innerHTML = `
-    <div class="sub-card">
-      <div class="meta">${meta.map(esc).map((m) => `<span>${m}</span>`).join("")}</div>
-      <div class="sub-actions">
-        <button class="btn small" id="ping-btn" ${pingRunning ? "disabled" : ""}>${pingRunning ? "Проверяю…" : "Проверить пинг"}</button>
-        ${sub.url ? `<button class="btn small" id="upd-btn">Обновить</button>` : ""}
-        <button class="btn small" id="more-btn" aria-label="Ещё"><svg><use href="#i-more" /></svg>Ещё</button>
+  return `
+    <article class="sub-card ${sub.id === activeSub ? "active" : ""}" data-sub="${esc(sub.id)}" role="button" tabindex="0" aria-pressed="${sub.id === activeSub}">
+      <div class="sub-main">
+        <header class="sub-head">
+          <div>
+            <h2>${esc(sub.name)}</h2>
+            <p>${meta.map(esc).join(" · ")}</p>
+          </div>
+          <span class="badge proto">${sub.servers.length} серверов</span>
+        </header>
+        ${pct !== null ? `<div class="usage"><i class="${pct > 85 ? "high" : ""}" style="width:${pct}%"></i></div>` : ""}
       </div>
-      ${pct !== null ? `<div class="usage"><i class="${pct > 85 ? "high" : ""}" style="width:${pct}%"></i></div>` : ""}
-      ${sub.announce ? `<div class="announce">${esc(sub.announce)}</div>` : ""}
-      ${sub.last_error ? `<div class="err">Последнее обновление не удалось: ${esc(sub.last_error)}</div>` : ""}
-    </div>`;
-  $("#ping-btn").onclick = () => runPing(sub.id);
-  if ($("#upd-btn")) $("#upd-btn").onclick = async (e) => {
-    e.target.disabled = true;
-    try { await call("update_subscription", { id: sub.id }, "Подписка обновлена"); } finally { await reload(); }
-  };
-  $("#more-btn").onclick = () => openSubMenu(sub);
+      ${sub.announce || sub.last_error ? `
+      <div class="sub-info ${sub.last_error ? "error" : ""}">
+        <span class="label ${sub.last_error ? "" : "accent"}">${sub.last_error ? "Ошибка обновления" : "Объявление провайдера"}</span>
+        <p>${esc(sub.last_error ? `Последнее обновление не удалось: ${sub.last_error}` : sub.announce)}</p>
+      </div>` : ""}
+      <footer class="sub-foot">
+        <div class="btn-group">
+          <button type="button" class="btn small" data-upd ${pingRunning ? "disabled" : ""}>Обновить</button>
+          <button type="button" class="btn small" data-more aria-label="Ещё">Ещё</button>
+        </div>
+        ${sub.url ? `<button type="button" class="icon-btn ghost" data-copy title="${shareLabel()}" aria-label="${shareLabel()}"><i class="symbol">content_copy</i></button>` : ""}
+      </footer>
+    </article>`;
+}
+
+function renderServers() {
+  const subs = data.subscriptions;
+  const query = $("#server-search").value.trim();
+  $("#sub-tabs").hidden = !!query;
+  // «Автовыбор+» — поверх всех подписок.
+  $("#auto-all").innerHTML = !query && usableCount() > 1 ? `
+    <div class="tile plus ${data.selected === "auto+" ? "sel" : ""}" data-server="auto+" role="button" tabindex="0">
+      <span class="tile-body"><span class="tile-name"><b>Автовыбор+</b></span><small>лучший сервер из всех подписок</small></span>
+    </div>` : "";
+
+  $("#sub-tabs").innerHTML = subs.map(subCardHtml).join("");
+  $$("#sub-tabs .sub-card").forEach((card) => {
+    const sub = subs.find((s) => s.id === card.dataset.sub);
+    const pick = () => { activeSub = sub.id; renderServers(); };
+    card.onclick = (e) => { if (!e.target.closest("button")) pick(); };
+    card.onkeydown = (e) => {
+      if ((e.key === "Enter" || e.key === " ") && !e.target.closest("button")) { e.preventDefault(); pick(); }
+    };
+    const upd = card.querySelector("[data-upd]");
+    if (upd) upd.onclick = async () => {
+      upd.disabled = true;
+      try { await call("update_subscription", { id: sub.id }, "Подписка обновлена"); } finally { await reload(); }
+    };
+    card.querySelector("[data-more]").onclick = () => openSubMenu(sub);
+    const copy = card.querySelector("[data-copy]");
+    if (copy) copy.onclick = () => shareLink(sub);
+  });
 
   // список серверов
-  const autoId = `auto:${sub.id}`;
-  const usable = sub.servers.filter((s) => s.outbound || s.xray);
+  const sub = subs.find((s) => s.id === activeSub);
   const rows = [];
-  if (!query && usable.length > 1) {
-    rows.push(`
-      <div class="srv ${data.selected === autoId ? "sel" : ""}" data-id="${esc(autoId)}" role="button" tabindex="0">
-        <span class="dot"></span>
-        <span class="srv-body"><span class="name">Автовыбор<small>лучший сервер этой подписки</small></span></span>
-      </div>`);
-  }
-  for (const group of query ? subs : [sub]) {
-    const matches = query ? matchingServers(group, query) : group.servers;
-    if (query && matches.length) rows.push(`<h3 class="result-heading">${esc(group.name)}</h3>`);
-    for (const s of matches) {
-      const ok = !!(s.outbound || s.xray);
+  if (!query && sub) {
+    const autoId = `auto:${sub.id}`;
+    const usable = sub.servers.filter((s) => s.outbound || s.xray);
+    if (usable.length > 1) {
       rows.push(`
-        <div class="srv ${ok ? "" : "disabled"} ${data.selected === s.id ? "sel" : ""}" data-id="${esc(s.id)}" ${ok ? 'role="button" tabindex="0"' : `title="${esc(s.error)}"`}>
-          <span class="dot"></span>
-          <span class="srv-body">
-            <span class="name">${esc(s.name)}${ok ? "" : `<small>${esc(s.error)}</small>`}</span>
-            <span class="proto">${esc(s.protocol)}${s.transport ? ` · ${esc(s.transport)}` : ""}${s.xray && !s.outbound ? ` <b class="xr" title="Работает через ядро Xray">Xray</b>` : ""}</span>
-          </span>
-          ${ok ? pingCell(s) : ""}
-          ${group.id === "manual" ? `<button type="button" class="icon" data-del="${esc(s.id)}" title="Удалить сервер" aria-label="Удалить сервер">✕</button>` : ""}
+        <div class="tile plus ${data.selected === autoId ? "sel" : ""}" data-server="${esc(autoId)}" role="button" tabindex="0">
+          <span class="tile-body"><span class="tile-name"><b>Автовыбор</b></span><small>лучший сервер этой подписки</small></span>
         </div>`);
     }
   }
-  $("#server-list").innerHTML = rows.join("") || `<div class="empty">${query ? "Серверы не найдены" : "В подписке нет серверов"}</div>`;
-  $$("#server-list .srv:not(.disabled), #auto-all .srv").forEach((r) => {
-    r.onclick = async (e) => {
-      if (e.target.closest("[data-del]")) return;
-      status = await call("select_server", { id: r.dataset.id });
-      await reload();
-    };
-    r.onkeydown = (e) => {
-      if ((e.key === "Enter" || e.key === " ") && !e.target.closest("[data-del]")) {
-        e.preventDefault();
-        r.click();
-      }
-    };
-  });
-  $$("[data-del]").forEach((b) => (b.onclick = async () => { await call("remove_server", { id: b.dataset.del }); await reload(); }));
+  for (const group of query ? subs : sub ? [sub] : []) {
+    const matches = query ? matchingServers(group, query) : group.servers;
+    if (query && matches.length) rows.push(`<h3 class="result-heading">${esc(group.name)}</h3>`);
+    for (const s of matches) rows.push(serverTileHtml(s, group));
+  }
+  $("#server-list").innerHTML = rows.join("") || `<div class="empty">${!sub ? "Добавьте ссылку на подписку из бота или личного кабинета вашего VPN — серверы появятся здесь." : query ? "Серверы не найдены" : "В подписке нет серверов"}</div>`;
+  $$("#server-list [data-del]").forEach((b) => (b.onclick = async () => { await call("remove_server", { id: b.dataset.del }); await reload(); }));
 }
 
 // Проверка пинга: результаты появляются по мере готовности.
@@ -668,32 +720,31 @@ function renderSplit() {
   $("#route-app").placeholder = isAndroid()
     ? "Сайт, ссылка или IP (youtube.com, 1.1.1.1)"
     : "Сайт, ссылка, IP или программа (youtube.com, 1.1.1.1, chrome.exe)";
-  $("#route-add").textContent = isAndroid() ? "Добавить адрес" : "Добавить правило";
-  $("#route-pick").textContent = t.pick;
-  $$("#app-mode input").forEach((i) => (i.checked = i.value === splitDraft.app_mode));
+  $("#route-add span").textContent = isAndroid() ? "Добавить адрес" : "Добавить правило";
+  $("#route-pick span").textContent = t.pick;
+  $$("#app-mode button").forEach((b) => b.classList.toggle("active", b.dataset.appMode === splitDraft.app_mode));
   const off = splitDraft.app_mode === "off";
-  $("#apps-box").hidden = off;
-  if (!off) {
+  if (off) {
+    $("#apps-caption").textContent = "";
+    $("#apps").innerHTML = `<div class="rule-empty">Разделение по приложениям выключено — выберите режим выше.</div>`;
+  } else {
     $("#apps-caption").textContent = t[splitDraft.app_mode];
     const list = appList();
-    $("#apps").innerHTML = list
-      .map((a, i) => `<span class="chip" title="${esc(a)}">${esc(appLabels[a] ?? a)}<button data-i="${i}" aria-label="Убрать">×</button></span>`)
-      .join("") || `<span class="muted">Приложения не выбраны</span>`;
-    $$("#apps button").forEach((b) => (b.onclick = () => { appList().splice(+b.dataset.i, 1); splitChanged(); }));
+    $("#apps").innerHTML = list.map((a, i) => `
+      <div class="rule-row">
+        <span class="rule-text"><b title="${esc(a)}">${esc(appLabels[a] ?? a)}</b>${appLabels[a] ? `<small class="mono">${esc(a)}</small>` : ""}</span>
+        <span class="rule-end"><button type="button" class="icon-btn ghost del" data-i="${i}" aria-label="Убрать"><i class="symbol">close</i></button></span>
+      </div>`).join("") || `<div class="rule-empty">Приложения не выбраны</div>`;
+    $$("#apps [data-i]").forEach((b) => (b.onclick = () => { appList().splice(+b.dataset.i, 1); splitChanged(); }));
   }
   $("#app-input").placeholder = t.placeholder;
-  $("#app-pick").textContent = t.pick;
+  $("#app-pick span").textContent = t.pick;
   $("#apps-hint").textContent = t.hint;
-  if (document.activeElement !== $("#proxy-domains")) $("#proxy-domains").value = splitDraft.proxy_domains.join("\n");
-  if (document.activeElement !== $("#direct-domains")) $("#direct-domains").value = splitDraft.direct_domains.join("\n");
   $("#ru-direct").checked = splitDraft.ru_direct;
 }
 
-$$("#app-mode input").forEach((i) => (i.onchange = () => { splitDraft.app_mode = i.value; splitChanged(); }));
+$$("#app-mode button").forEach((b) => (b.onclick = () => { splitDraft.app_mode = b.dataset.appMode; splitChanged(); }));
 $("#ru-direct").onchange = (e) => { splitDraft.ru_direct = e.target.checked; splitChanged(); };
-const lines = (s) => s.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
-$("#proxy-domains").oninput = (e) => { splitDraft.proxy_domains = lines(e.target.value); editSetting("split", structuredClone(splitDraft), 800); };
-$("#direct-domains").oninput = (e) => { splitDraft.direct_domains = lines(e.target.value); editSetting("split", structuredClone(splitDraft), 800); };
 
 function addApp(name) {
   name = name.trim();
@@ -733,23 +784,22 @@ function renderAppRoutes() {
     : (servers.get(select.value) ?? "Без интернета");
   const items = [
     ...splitDraft.app_routes.map((r, i) => ({
-      kind: "app", idx: i, title: appLabels[r.app] ?? r.app, raw: r.app, server: r.server, icon: "#i-app",
+      kind: "app", idx: i, title: appLabels[r.app] ?? r.app, raw: r.app, server: r.server,
     })),
     ...splitDraft.site_routes.map((r, i) => ({
-      kind: "site", idx: i, title: r.site, raw: r.site, server: r.server, icon: "#i-globe",
+      kind: "site", idx: i, title: r.site, raw: r.site, server: r.server,
     })),
   ];
   $("#app-routes").innerHTML = items.map(item => {
     const { dest, cls } = routeDestInfo(item.server, servers);
-    return `<div class="route-item">
-      <svg class="route-kind" aria-hidden="true"><use href="${item.icon}" /></svg>
-      <div class="route-text"><b title="${esc(item.raw)}">${esc(item.title)}</b><small class="${cls}">${esc(dest)}</small></div>
-      <div class="route-actions">
-        <button type="button" class="icon" data-edit="${item.idx}" data-kind="${item.kind}" title="Изменить правило" aria-label="Изменить правило"><svg><use href="#i-edit" /></svg></button>
-        <button type="button" class="icon" data-del="${item.idx}" data-kind="${item.kind}" title="Удалить правило" aria-label="Удалить правило">✕</button>
-      </div>
+    return `<div class="rule-row">
+      <span class="rule-text"><b class="${item.kind === "site" ? "mono" : ""}" title="${esc(item.raw)}">${esc(item.title)}</b><small class="${cls}">${esc(dest)}</small></span>
+      <span class="rule-end">
+        <button type="button" class="icon-btn ghost" data-edit="${item.idx}" data-kind="${item.kind}" title="Изменить правило" aria-label="Изменить правило"><i class="symbol">edit</i></button>
+        <button type="button" class="icon-btn ghost del" data-del="${item.idx}" data-kind="${item.kind}" title="Удалить правило" aria-label="Удалить правило"><i class="symbol">close</i></button>
+      </span>
     </div>`;
-  }).join("");
+  }).join("") || `<div class="rule-empty">Правил нет — всё идёт по выбранному режиму.</div>`;
   $$("#app-routes [data-edit]").forEach(b => b.onclick = () => {
     const kind = b.dataset.kind;
     const idx = +b.dataset.edit;
@@ -1075,7 +1125,9 @@ function updateSaveStatus() {
     const edits = Object.entries(settingsEdits).filter(([key]) => (key === "split") === rules);
     const error = edits.map(([key, value]) => validationError(key, value)).find(Boolean)
       || (rules && splitAppsMissing(splitDraft) ? "Выберите хотя бы одно приложение" : "");
-    $(id).textContent = edits.length ? (saveError || "Сохранение…") : (error || (savedSections.has(rules) ? "Сохранено" : ""));
+    const el = $(id);
+    el.textContent = edits.length ? (saveError || "Сохранение…") : (error || (savedSections.has(rules) ? "Сохранено" : ""));
+    if (id === "#settings-status") el.hidden = !el.textContent;
   }
 }
 
@@ -1131,15 +1183,6 @@ async function flushSettings() {
 document.addEventListener("visibilitychange", () => { if (document.hidden) flushSettings(); });
 window.addEventListener("pagehide", flushSettings);
 
-function selectCategory(button) {
-  for (const b of $$(".settings-categories button")) {
-    const active = b === button;
-    b.setAttribute("aria-pressed", String(active));
-    document.getElementById(b.getAttribute("aria-controls")).hidden = !active;
-  }
-}
-$$(".settings-categories button").forEach(b => b.onclick = () => selectCategory(b));
-
 for (const [sel, key, convert] of FIELDS) {
   $(sel).addEventListener("blur", flushSettings);
   $(sel).addEventListener("input", e => {
@@ -1171,8 +1214,8 @@ function renderOrder() {
       <span class="n">${on ? orderDraft.slice(0, i + 1).filter(([, v]) => v).length : ""}</span>
       <input type="checkbox" data-i="${i}" ${on ? "checked" : ""} aria-label="Использовать шаг" />
       <span>${esc(ORDER[k][0])}<small>${esc(ORDER[k][1])}</small></span>
-      <button type="button" class="icon" data-up="${i}" ${i === 0 ? "disabled" : ""} aria-label="Выше"><svg><use href="#i-up" /></svg></button>
-      <button type="button" class="icon" data-down="${i}" ${i === orderDraft.length - 1 ? "disabled" : ""} aria-label="Ниже"><svg><use href="#i-down" /></svg></button>
+      <button type="button" class="icon-btn ghost" data-up="${i}" ${i === 0 ? "disabled" : ""} aria-label="Выше"><i class="symbol">arrow_upward</i></button>
+      <button type="button" class="icon-btn ghost" data-down="${i}" ${i === orderDraft.length - 1 ? "disabled" : ""} aria-label="Ниже"><i class="symbol">arrow_downward</i></button>
     </div>`).join("");
   $$("#order-list input").forEach((c) => (c.onchange = () => { orderDraft[+c.dataset.i][1] = c.checked; orderChanged(); }));
   const move = (i, d) => { const [x] = orderDraft.splice(i, 1); orderDraft.splice(i + d, 0, x); orderChanged(); };
@@ -1355,12 +1398,20 @@ function render() {
   renderSideOnly();
 }
 
+// На телефоне быстрые переключатели выезжают из телеметрии в отдельную карточку.
+const narrowMQ = window.matchMedia("(max-width: 700px)");
+function placeQuickControls() {
+  (narrowMQ.matches ? $("#quick-slot") : $("#telemetry")).append($("#quick-controls"));
+}
+narrowMQ.addEventListener?.("change", placeQuickControls);
+placeQuickControls();
+
 (async () => {
   try {
     status = await invoke("status");
     platform = status.platform;
     document.body.classList.add(`p-${platform}`);
-    window.__TAURI__?.app?.getVersion?.().then((v) => ($("#app-version").textContent = v)).catch(() => {});
+    window.__TAURI__?.app?.getVersion?.().then((v) => $$(".app-version").forEach((el) => (el.textContent = `v${v}`))).catch(() => {});
     await reload();
     resumeChanges();
     ensureAppLabels(true);

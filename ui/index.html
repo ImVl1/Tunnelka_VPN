@@ -10,258 +10,255 @@
 </head>
 <body>
 
-  <svg width="0" height="0" class="defs" aria-hidden="true">
-    <defs>
-      <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v8" /><path d="M6.4 6.4a8 8 0 1 0 11.2 0" /></symbol>
-      <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M3 12h18" /><path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18" /></symbol>
-      <symbol id="i-split" viewBox="0 0 24 24"><path d="M6 3v6a6 6 0 0 0 6 6h0a6 6 0 0 1 6 6" /><path d="M18 3v6a6 6 0 0 1-3 5.2" /><path d="m3 6 3-3 3 3" /><path d="m15 6 3-3 3 3" /></symbol>
-      <symbol id="i-gear" viewBox="0 0 24 24"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" /></symbol>
-      <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M12 11v5" /><path d="M12 7.5v.5" /></symbol>
-      <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10Z" /></symbol>
-      <symbol id="i-log" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z" /><path d="M14 3v6h6" /><path d="M8 13h8" /><path d="M8 17h5" /></symbol>
-      <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M7 17 17 7" /><path d="M8 7h9v9" /></symbol>
-      <symbol id="i-right" viewBox="0 0 24 24"><path d="M5 12h14" /><path d="m13 6 6 6-6 6" /></symbol>
-      <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.2" /><circle cx="12" cy="12" r="1.2" /><circle cx="19" cy="12" r="1.2" /></symbol>
-      <symbol id="i-scan" viewBox="0 0 24 24"><path d="M4 8V5a1 1 0 0 1 1-1h3" /><path d="M16 4h3a1 1 0 0 1 1 1v3" /><path d="M20 16v3a1 1 0 0 1-1 1h-3" /><path d="M8 20H5a1 1 0 0 1-1-1v-3" /><path d="M4 12h16" /></symbol>
-      <symbol id="i-update" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" /><path d="M8 16H3v5" /></symbol>
-      <symbol id="i-up" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6" /></symbol>
-      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
-      <symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></symbol>
-      <symbol id="i-app" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /></symbol>
-    </defs>
-  </svg>
-
+  <!-- Боковая панель (на телефоне — нижняя навигация) -->
   <aside class="side">
-    <div class="brand">
-      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none"><path d="M4 19V11C4 6.58172 7.58172 3 12 3S20 6.58172 20 11V19" stroke="#FFB68C" stroke-width="2.2" stroke-linecap="round"/><path d="M8 19V11.5C8 9.01472 9.79086 7 12 7S16 9.01472 16 11.5V19" stroke="#C7BFFF" stroke-width="2" stroke-linecap="round"/></svg>
-      <span>Tunnelka</span>
+    <div class="side-top">
+      <div class="brand">
+        <span class="logo" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none"><path d="M4 19V11C4 6.58172 7.58172 3 12 3C16.4183 3 20 6.58172 20 11V19" stroke="#FFB68C" stroke-width="2.2" stroke-linecap="round"/><path d="M8 19V11.5C8 9.01472 9.79086 7 12 7C14.2091 7 16 9.01472 16 11.5V19" stroke="#C7BFFF" stroke-width="2" stroke-linecap="round"/></svg></span>
+        <span class="brand-text"><b>Tunnelka</b><small class="app-version"></small></span>
+      </div>
+      <nav aria-label="Разделы">
+        <button data-view="home" class="active"><i class="symbol" aria-hidden="true">vpn_lock</i><span>Подключение</span></button>
+        <button data-view="servers"><i class="symbol" aria-hidden="true">rss_feed</i><span>Подписки</span><b class="count" id="sub-count" hidden></b></button>
+        <button data-view="split"><i class="symbol" aria-hidden="true">alt_route</i><span>Раздельный туннель</span></button>
+        <button data-view="logs" class="desktop-nav"><i class="symbol" aria-hidden="true">terminal</i><span>Журнал</span></button>
+        <button data-view="settings"><i class="symbol" aria-hidden="true">tune</i><span>Настройки</span></button>
+      </nav>
     </div>
-    <nav aria-label="Разделы">
-      <button data-view="home" class="active" aria-label="Подключение"><i class="symbol" aria-hidden="true">shield</i><span>Подключение</span></button>
-      <button data-view="servers" aria-label="Серверы"><i class="symbol" aria-hidden="true">dns</i><span>Серверы</span></button>
-      <button data-view="split" aria-label="Правила"><i class="symbol" aria-hidden="true">account_tree</i><span>Правила</span></button>
-      <button data-view="settings" aria-label="Настройки"><i class="symbol" aria-hidden="true">settings</i><span>Настройки</span></button>
-      <button data-view="logs" aria-label="Журнал"><i class="symbol" aria-hidden="true">article</i><span>Журнал</span></button>
-    </nav>
-    <div class="side-foot" id="side-status"><i></i><span>Не подключено</span></div>
+    <div class="side-foot" id="side-status">
+      <div class="side-foot-row"><span>Ядро маршрутизации</span><i class="dot" aria-hidden="true"></i></div>
+      <span class="mono" id="side-core">sing-box · Xray-core</span>
+      <small id="side-note">Не подключено</small>
+    </div>
   </aside>
 
   <main>
     <!-- Подключение -->
     <section id="view-home" class="view active">
-      <div class="home">
-        <header class="view-head home-header">
-          <div class="home-brand"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none"><path d="M4 19V11C4 6.58172 7.58172 3 12 3S20 6.58172 20 11V19" stroke="#FFB68C" stroke-width="2.2" stroke-linecap="round"/><path d="M8 19V11.5C8 9.01472 9.79086 7 12 7S16 9.01472 16 11.5V19" stroke="#C7BFFF" stroke-width="2" stroke-linecap="round"/></svg><h1>Tunnelka VPN</h1></div>
-          <button class="btn subscription-pill" id="home-sub"><i class="symbol" aria-hidden="true">dns</i><span></span></button>
-          <div class="head-actions">
-            <button class="btn android-only-inline" id="home-scan" aria-label="Сканировать QR-код"><i class="symbol" aria-hidden="true">qr_code_scanner</i></button>
-            <button class="btn primary" id="home-add" aria-label="Добавить подписку"><i class="symbol" aria-hidden="true">add</i><span>Добавить подписку</span></button>
+      <!-- шапка телефона -->
+      <header class="appbar">
+        <div class="brand">
+          <span class="logo" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none"><path d="M4 19V11C4 6.58172 7.58172 3 12 3C16.4183 3 20 6.58172 20 11V19" stroke="#FFB68C" stroke-width="2.2" stroke-linecap="round"/><path d="M8 19V11.5C8 9.01472 9.79086 7 12 7C14.2091 7 16 9.01472 16 11.5V19" stroke="#C7BFFF" stroke-width="2" stroke-linecap="round"/></svg></span>
+          <span class="brand-text"><b>Tunnelka</b><small id="appbar-sub"></small></span>
+        </div>
+        <div class="head-actions">
+          <button class="icon-btn android-only-inline" id="home-scan" aria-label="Сканировать QR-код"><i class="symbol" aria-hidden="true">qr_code_scanner</i></button>
+          <button class="icon-btn primary" id="home-add-icon" aria-label="Добавить подписку"><i class="symbol" aria-hidden="true">add</i></button>
+        </div>
+      </header>
+
+      <!-- шапка компьютера: подписка -->
+      <header class="home-header">
+        <div class="sub-bar">
+          <button class="sub-pill" id="home-sub" title="Подписки">
+            <i class="symbol" aria-hidden="true">cloud_done</i>
+            <b id="home-sub-name">Подписки</b>
+            <small class="mono" id="home-sub-meta"></small>
+          </button>
+          <button class="icon-btn" id="home-refresh" aria-label="Обновить подписку" title="Обновить подписку"><i class="symbol" aria-hidden="true">refresh</i></button>
+        </div>
+        <button class="btn primary" id="home-add"><i class="symbol" aria-hidden="true">add</i><span>Добавить подписку</span></button>
+      </header>
+
+      <section class="hero" aria-label="Подключение">
+        <div class="hero-top">
+          <div class="hero-main">
+            <div class="badges">
+              <span class="badge state" id="state-pill" role="status"><i aria-hidden="true"></i><span id="state-pill-text">Не подключено</span></span>
+              <span class="badge proto" id="home-protocol" hidden></span>
+            </div>
+            <div class="hero-title">
+              <h1><button class="current" id="current-server" title="Выбрать сервер"><span id="current-name">Не выбран</span></button></h1>
+              <p class="mono" id="state-sub">Трафик идёт напрямую</p>
+            </div>
           </div>
-        </header>
-        <div class="connection-card">
-          <div class="connection-summary">
-            <div class="badges"><span class="pill" id="state-pill" role="status"><i></i><span id="state-pill-text">Не подключено</span></span><span class="protocol" id="home-protocol" hidden></span></div>
-            <button class="current" id="current-server" title="Выбрать сервер"><b id="current-name">Не выбран</b></button>
-            <p id="state-sub">Трафик идёт напрямую</p>
-          </div>
-          <div class="connection-actions">
-            <div class="pills desktop-only" role="group" aria-label="Режим">
-              <button data-mode="tun">TUN — весь трафик</button>
+          <div class="hero-actions">
+            <div class="seg desktop-only" role="group" aria-label="Режим">
+              <button data-mode="tun">Режим TUN</button>
               <button data-mode="proxy">Системный прокси</button>
             </div>
-            <button id="power" class="btn primary"><i class="symbol" aria-hidden="true">power_settings_new</i><span>Подключить</span></button>
+            <button id="power" class="btn primary big"><i class="symbol" aria-hidden="true">power_settings_new</i><span>Подключить</span></button>
           </div>
-          <div class="bento stats" id="stats" hidden>
-            <div class="card"><span class="label">Время</span><b id="uptime">00:00:00</b></div>
-            <div class="card"><span class="label">Загрузка</span><b id="down">0 Б/с</b></div>
-            <div class="card"><span class="label">Отдача</span><b id="up">0 Б/с</b></div>
-          </div>
-        </div>
-        <div class="quick-controls">
-          <label class="switch desktop-only"><span>Kill switch</span><input type="checkbox" id="home-kill" /></label>
-          <label class="switch"><span>Российские сайты напрямую</span><input type="checkbox" id="home-ru" /></label>
-          <label class="switch android-only"><span>Раздача через точку доступа</span><input type="checkbox" id="home-lan" /></label>
-        </div>
-        <p id="exit-info" class="exit-info" hidden></p>
-        <p id="notice" class="notice" hidden></p>
-        <div class="row center" id="home-actions">
-          <button class="btn danger" id="unblock" hidden>Разблокировать интернет</button>
         </div>
 
-        <p class="hint desktop-only" id="mode-hint"></p>
-        <section class="home-servers" aria-labelledby="home-servers-title">
-          <header><h2 id="home-servers-title">Серверы</h2><button class="btn" id="home-ping"><i class="symbol" aria-hidden="true">speed</i>Проверить пинг</button></header>
-          <div id="home-server-list"></div>
-          <button class="btn" id="home-all">Все серверы</button>
-        </section>
+        <div class="telemetry" id="telemetry">
+          <div class="metric t-desk"><span class="label">Задержка</span><b class="mono big-num" id="latency">—</b></div>
+          <div class="metric t-desk"><span class="label">Скорость (↓ / ↑)</span><b class="mono" id="throughput">—</b></div>
+          <div class="metric t-mob"><span class="label">Загрузка</span><b class="mono" id="down">—</b></div>
+          <div class="metric t-mob"><span class="label">Отдача</span><b class="mono" id="up">—</b></div>
+          <div class="metric t-mob"><span class="label">Трафик</span><b class="mono" id="quota">—</b></div>
+          <div class="quick-controls" id="quick-controls">
+            <label class="toggle-row desktop-only"><span>Kill switch</span><input type="checkbox" class="switch" id="home-kill" /></label>
+            <label class="toggle-row"><span>Российские сайты напрямую</span><input type="checkbox" class="switch" id="home-ru" /></label>
+            <label class="toggle-row android-only"><span>Раздача через точку доступа</span><input type="checkbox" class="switch" id="home-lan" /></label>
+          </div>
+        </div>
+      </section>
+
+      <div class="quick-slot" id="quick-slot"></div>
+
+      <p id="exit-info" class="exit-info mono" hidden></p>
+      <p id="notice" class="notice" hidden></p>
+      <div class="row" id="home-actions">
+        <button class="btn danger" id="unblock" hidden>Разблокировать интернет</button>
       </div>
+
+      <section class="servers-block" aria-labelledby="home-servers-title">
+        <header class="section-head">
+          <div class="section-title">
+            <h2 id="home-servers-title">Серверы</h2>
+            <button class="chip-btn" id="home-auto" hidden>Автовыбор · наименьший пинг</button>
+          </div>
+          <button class="btn small" id="home-ping"><i class="symbol" aria-hidden="true">speed</i><span>Проверить пинг</span></button>
+        </header>
+        <div class="tile-grid" id="home-server-list"></div>
+      </section>
     </section>
 
-    <!-- Серверы -->
+    <!-- Подписки -->
     <section id="view-servers" class="view">
       <header class="view-head">
-        <div><h2>Серверы</h2><p class="lead">Подписки и отдельные серверы</p></div>
-        <button class="btn" id="update-all">Обновить все</button>
+        <div><h1>Подписки</h1><p class="lead">Ссылки из Marzban, Remnawave, 3x-ui, Hiddify и отдельные серверы.</p></div>
+        <button class="btn" id="update-all"><i class="symbol" aria-hidden="true">refresh</i><span>Обновить все</span></button>
       </header>
-      <div class="card add-box">
-        <textarea id="add-input" rows="2" placeholder="Ссылка на подписку (https://…) или ссылки vless://, vmess://, trojan://, ss://, hy2://, tuic://"></textarea>
-        <div class="row">
-          <button class="btn primary" id="add-btn">Добавить <svg><use href="#i-right" /></svg></button>
-          <button class="btn" id="paste-btn">Вставить из буфера</button>
-          <button class="btn android-only-inline" id="scan-btn"><svg><use href="#i-scan" /></svg>Сканировать QR</button>
-        </div>
-      </div>
-      <input class="server-search" type="search" id="server-search" aria-label="Поиск по всем подпискам" placeholder="Поиск серверов по всем подпискам" />
-      <div class="list auto-all" id="auto-all"></div>
-      <div class="pills tabs" id="sub-tabs"></div>
-      <div id="sub-card"></div>
-      <div class="list" id="server-list"></div>
+
+      <section class="import-bar" aria-label="Добавить подписку или сервер">
+        <i class="symbol" aria-hidden="true">link</i>
+        <textarea id="add-input" rows="1" spellcheck="false" aria-label="Ссылка на подписку или сервер" placeholder="Вставьте https://panel.example.com/sub/…, vless://, hy2:// или ссылку на подписку"></textarea>
+        <button class="icon-btn" id="paste-btn" title="Вставить из буфера" aria-label="Вставить из буфера"><i class="symbol" aria-hidden="true">content_paste</i></button>
+        <button class="icon-btn android-only-inline" id="scan-btn" title="Сканировать QR" aria-label="Сканировать QR"><i class="symbol" aria-hidden="true">qr_code_scanner</i></button>
+        <button class="btn primary" id="add-btn"><i class="symbol" aria-hidden="true">add</i><span>Импорт</span></button>
+      </section>
+
+      <section class="sub-grid" id="sub-tabs" aria-label="Подписки"></section>
+
+      <section class="servers-block" aria-labelledby="sub-servers-title">
+        <header class="section-head">
+          <div class="section-title"><h2 id="sub-servers-title">Серверы</h2></div>
+          <button class="btn small" id="ping-btn"><i class="symbol" aria-hidden="true">speed</i><span>Проверить пинг</span></button>
+        </header>
+        <label class="search"><i class="symbol" aria-hidden="true">search</i><input type="search" id="server-search" aria-label="Поиск по всем подпискам" placeholder="Поиск серверов по всем подпискам" /></label>
+        <div class="tile-grid" id="auto-all"></div>
+        <div class="tile-grid" id="server-list"></div>
+      </section>
     </section>
 
     <!-- Раздельное туннелирование -->
     <section id="view-split" class="view">
       <header class="view-head">
-        <div><h2>Правила</h2><p class="lead">Раздельное туннелирование</p></div>
-        <span class="hint" id="split-status" role="status"></span>
+        <div><h1>Раздельный туннель</h1><p class="lead">Выберите, какие приложения и сайты идут через VPN, а какие — напрямую.</p></div>
+        <div class="seg" id="app-mode" role="group" aria-label="Режим приложений">
+          <button data-app-mode="off">Без разделения</button>
+          <button data-app-mode="exclude">Все, кроме выбранных</button>
+          <button data-app-mode="include">Только выбранные</button>
+        </div>
       </header>
 
-      <div class="card block">
-        <h3>Приложения</h3>
-        <div class="radios" id="app-mode">
-          <label><input type="radio" name="app_mode" value="off" /> Не разделять по приложениям</label>
-          <label><input type="radio" name="app_mode" value="exclude" /> Все через VPN, кроме выбранных</label>
-          <label><input type="radio" name="app_mode" value="include" /> Через VPN только выбранные</label>
-        </div>
-        <div id="apps-box">
+      <section class="toggle-grid" aria-label="Быстрые правила">
+        <label class="toggle-card"><span><b>Российские сайты и IP напрямую</b><small>.ru, .рф, .su и российские диапазоны IP — без VPN. Локальная сеть всегда напрямую.</small></span><input type="checkbox" class="switch" id="ru-direct" /></label>
+        <div class="toggle-card status-card"><span><b>Состояние правил</b><small id="split-status" role="status">Изменения сохраняются автоматически</small></span></div>
+      </section>
+
+      <div class="split-cols">
+        <section class="split-col" aria-labelledby="apps-title">
+          <header class="section-head">
+            <h2 id="apps-title">Приложения</h2>
+            <button class="btn small" id="app-pick"><i class="symbol" aria-hidden="true">add</i><span>Добавить</span></button>
+          </header>
           <p class="hint" id="apps-caption"></p>
-          <div class="chips" id="apps"></div>
-          <div class="row">
-            <input class="desktop-only" id="app-input" />
-            <button class="btn desktop-only" id="app-add">Добавить</button>
-            <button class="btn" id="app-pick"></button>
+          <div class="row-list" id="apps"></div>
+          <div class="inline-form desktop-only" id="app-form">
+            <input id="app-input" />
+            <button class="btn small" id="app-add">Добавить</button>
           </div>
           <p class="hint" id="apps-hint"></p>
-        </div>
-      </div>
+        </section>
 
-      <div class="card block">
-        <h3>Индивидуальные правила</h3>
-        <p class="hint">Для отдельных приложений, сайтов, ссылок или IP-адресов можно выбрать свой сервер, пустить их напрямую без VPN или заблокировать доступ в сеть. Индивидуальные правила имеют приоритет над общими. Правила для приложений требуют Android 10+ или режим TUN в Windows.</p>
-        <div id="app-routes"></div>
-        <div class="row">
-          <input id="route-app" aria-label="Сайт, ссылка, IP или приложение" />
-          <button type="button" class="btn target-trigger" id="route-target" value="" aria-haspopup="dialog" aria-controls="target-dialog"><span>Без интернета</span><svg><use href="#i-down" /></svg></button>
-        </div>
-        <div class="row">
-          <button class="btn" id="route-add">Добавить правило</button>
-          <button class="btn" id="route-pick">Выбрать приложения</button>
-        </div>
-      </div>
-
-      <div class="two">
-        <div class="card block">
-          <h3>Сайты через VPN</h3>
-          <textarea id="proxy-domains" rows="7" placeholder="youtube.com&#10;googlevideo.com&#10;instagram.com"></textarea>
-        </div>
-        <div class="card block">
-          <h3>Сайты напрямую</h3>
-          <textarea id="direct-domains" rows="7" placeholder="gosuslugi.ru&#10;https://www.sberbank.ru&#10;*.рф&#10;192.168.50.0/24"></textarea>
-        </div>
-      </div>
-      <p class="hint">По одному на строку или через запятую. Можно вставить адрес из браузера (<code>https://www.site.ru/page</code>) — правило будет для всего сайта вместе с поддоменами. <code>*.ru</code> — все сайты в зоне .ru. Также можно указывать IP и подсети, <code>full:</code>, <code>keyword:</code>, <code>regexp:</code>. Правила для сайтов имеют приоритет над общим режимом приложений.</p>
-
-      <div class="card block">
-        <label class="switch"><input type="checkbox" id="ru-direct" /><span>Российские сайты и IP-адреса напрямую <small>.ru, .рф, .su и базы geosite/geoip. По умолчанию локальная сеть доступна напрямую.</small></span></label>
+        <section class="split-col" aria-labelledby="rules-title">
+          <header class="section-head">
+            <h2 id="rules-title">Сайты и подсети</h2>
+            <button class="btn small" id="route-pick"><i class="symbol" aria-hidden="true">apps</i><span>Программы</span></button>
+          </header>
+          <div class="rule-form">
+            <input id="route-app" aria-label="Сайт, ссылка, IP или приложение" />
+            <div class="rule-form-row">
+              <button type="button" class="btn small target-trigger" id="route-target" value="__proxy" aria-haspopup="dialog" aria-controls="target-dialog"><span>Через VPN</span><i class="symbol" aria-hidden="true">expand_more</i></button>
+              <button class="btn small primary" id="route-add"><i class="symbol" aria-hidden="true">add</i><span>Добавить правило</span></button>
+            </div>
+          </div>
+          <div class="row-list" id="app-routes"></div>
+          <p class="hint">Можно вставить адрес из браузера или несколько через запятую. <code>*.ru</code> — вся зона, также IP и подсети, <code>full:</code>, <code>keyword:</code>, <code>regexp:</code>. Правила для сайтов важнее режима приложений.</p>
+        </section>
       </div>
     </section>
 
     <!-- Настройки -->
     <section id="view-settings" class="view">
       <header class="view-head">
-        <div><h2>Настройки</h2><p class="lead" id="settings-status" aria-live="polite"></p></div>
-        <div class="head-actions">
-          <button class="btn square" id="update-check" title="Проверить обновления" aria-label="Проверить обновления"><svg><use href="#i-update" /></svg></button>
-        </div>
+        <div><h1>Настройки</h1><p class="lead">Защита соединения, автозамена сервера и версии ядер.</p></div>
+        <span class="badge proto" id="settings-status" aria-live="polite" hidden></span>
       </header>
 
-      <div class="settings-categories" role="group" aria-label="Раздел настроек">
-        <button id="category-general" aria-controls="settings-general" aria-pressed="true">Общие</button>
-        <button id="category-privacy" aria-controls="settings-privacy" aria-pressed="false">Защита</button>
-        <button id="category-network" aria-controls="settings-network" aria-pressed="false">Сеть</button>
-      </div>
-      <section class="settings-panel" id="settings-general" aria-labelledby="category-general">
-        <div class="card block setting-cards">
-          <h3><svg aria-hidden="true"><use href="#i-power" /></svg>Запуск</h3>
-          <label class="switch desktop-only"><input type="checkbox" id="s-autostart" /><span>Запускать вместе с Windows</span></label>
-          <label class="switch"><input type="checkbox" id="s-auto" /><span>Подключаться при запуске приложения</span></label>
+      <section class="settings-section" aria-labelledby="sec-security">
+        <h2 id="sec-security">Защита</h2>
+        <div class="toggle-grid desktop-only">
+          <label class="toggle-card"><span><b>Kill switch</b><small>Брандмауэр Windows блокирует интернет мимо VPN, если туннель оборвётся или приложение закроется.</small></span><input type="checkbox" class="switch" id="s-killswitch" /></label>
+          <label class="toggle-card"><span><b>Резервный системный прокси</b><small>Если в режиме TUN пропадёт интернет, Tunnelka переключится на прокси. Не работает с правилами для программ.</small></span><input type="checkbox" class="switch" id="s-fallback" /></label>
         </div>
+        <div class="toggle-card android-only">
+          <span><b>Kill switch</b><small>На Android включается в системе: «Постоянная VPN» и «Блокировать соединения без VPN» для Tunnelka.</small></span>
+          <button class="btn small" id="open-vpn-settings">Открыть настройки VPN</button>
+        </div>
+        <div class="info-grid">
+          <label class="info-row"><span>Использовать IPv6<small>Если выключено, IPv6 блокируется — без утечек.</small></span><input type="checkbox" class="switch" id="s-ipv6" /></label>
+          <div class="info-row"><span>Защита от утечек DNS</span><span class="badge state on"><i aria-hidden="true"></i>Включена</span></div>
+        </div>
+      </section>
 
-        <div class="card block android-only">
-          <h3><svg aria-hidden="true"><use href="#i-gear" /></svg>Работа в фоне</h3>
-          <label class="switch"><input type="checkbox" id="s-notify" /><span>Показывать уведомление <small>Добавляет в шторку кнопки «Пауза» и «Отключить». При выключении уведомление сворачивается. Системный значок VPN остаётся.</small></span></label>
-          <div class="row">
-            <button class="btn" id="open-notify-settings">Настройки уведомлений</button>
-            <button class="btn" id="battery-btn">Не ограничивать в фоне</button>
-          </div>
-          <p class="hint" id="battery-hint"></p>
+      <section class="settings-section" aria-labelledby="sec-startup">
+        <h2 id="sec-startup">Запуск и автозамена</h2>
+        <div class="card list-card">
+          <label class="toggle-row desktop-only"><span>Запускать Tunnelka вместе с Windows</span><input type="checkbox" class="switch" id="s-autostart" /></label>
+          <label class="toggle-row"><span>Подключаться при запуске приложения</span><input type="checkbox" class="switch" id="s-auto" /></label>
+          <label class="toggle-row"><span>Автоматическая замена сервера<small>Проверка связи каждые 30 секунд и замена, если сервер перестал отвечать.</small></span><input type="checkbox" class="switch" id="s-autoswitch" /></label>
+          <button class="toggle-row link-row" id="order-open" type="button"><span>Порядок замены</span><span class="mono accent" id="order-summary"></span></button>
+        </div>
+      </section>
+
+      <section class="settings-section android-only" aria-labelledby="sec-bg">
+        <h2 id="sec-bg">Работа в фоне</h2>
+        <div class="card list-card">
+          <label class="toggle-row"><span>Показывать уведомление<small>Кнопки «Пауза» и «Отключить» в шторке. Системный значок VPN остаётся всегда.</small></span><input type="checkbox" class="switch" id="s-notify" /></label>
+          <div class="toggle-row"><span>Ограничения батареи<small id="battery-hint"></small></span><span class="btn-group"><button class="btn small" id="open-notify-settings">Уведомления</button><button class="btn small" id="battery-btn">Не ограничивать</button></span></div>
           <p class="hint">Чтобы включать VPN из шторки, нажмите «Изменить» в быстрых настройках и перетащите плитку «Tunnelka».</p>
         </div>
-
-        <div class="block about">
-          <h3><svg aria-hidden="true"><use href="#i-info" /></svg>О приложении <span class="muted" id="app-version"></span></h3>
-          <div class="about-list">
-            <button class="card about-link" data-link="https://imvl1.github.io/Tunnelka_VPN/">
-              <svg><use href="#i-globe" /></svg><span><b>Сайт приложения</b><small>imvl1.github.io/Tunnelka_VPN</small></span><svg class="go"><use href="#i-arrow" /></svg>
-            </button>
-            <button class="card about-link" data-link="https://github.com/ImVl1/Tunnelka_VPN">
-              <svg viewBox="0 0 24 24"><path d="M9 19c-4 1.5-4-2-6-2.5m12 5v-3.5a3 3 0 0 0-.9-2.3c3-.3 6-1.5 6-6.6a5.2 5.2 0 0 0-1.4-3.6 4.8 4.8 0 0 0-.1-3.6s-1.1-.3-3.7 1.4a12.7 12.7 0 0 0-6.6 0C5.7 1.6 4.6 1.9 4.6 1.9a4.8 4.8 0 0 0-.1 3.6A5.2 5.2 0 0 0 3 9.1c0 5.1 3 6.3 6 6.6a3 3 0 0 0-.9 2.3V21" /></svg><span><b>Исходный код на GitHub</b><small>github.com/ImVl1/Tunnelka_VPN</small></span><svg class="go"><use href="#i-arrow" /></svg>
-            </button>
-            <button class="card about-link support" data-link="https://imvl1.github.io/donation/">
-              <svg><use href="#i-heart" /></svg><span><b>Поддержать проект</b></span><svg class="go"><use href="#i-arrow" /></svg>
-            </button>
-          </div>
-        </div>
       </section>
-      <section class="settings-panel" id="settings-privacy" aria-labelledby="category-privacy" hidden>
-        <div class="card block setting-cards">
-          <h3><svg aria-hidden="true"><use href="#i-split" /></svg>Защита</h3>
-          <label class="switch"><input type="checkbox" id="s-autoswitch" /><span>Автоматическая замена сервера <small>Tunnelka проверяет связь каждые 30 секунд и подбирает замену, если сервер перестал отвечать.</small></span></label>
-          <button class="setting-link" id="order-open" type="button"><span>Как подбирать замену<small id="order-summary"></small></span><svg><use href="#i-right" /></svg></button>
-          <div class="desktop-only">
-            <label class="switch"><input type="checkbox" id="s-killswitch" /><span>Kill switch <small>Брандмауэр Windows пропускает в интернет только трафик через VPN. Если VPN отключится, приложение упадёт или будет закрыто, интернета не будет, пока вы не подключитесь снова или не нажмёте «Разблокировать интернет».</small></span></label>
-            <label class="switch"><input type="checkbox" id="s-fallback" /><span>Резервный системный прокси <small>Если в режиме TUN пропадёт интернет, Tunnelka переключится на прокси. Индивидуальные правила приложений требуют TUN и отключают этот переход.</small></span></label>
-          </div>
-          <div class="android-only">
-            <p class="hint">Kill switch на Android включается в системе: «Постоянная VPN» и «Блокировать соединения без VPN» для Tunnelka.</p>
-            <div class="row"><button class="btn" id="open-vpn-settings">Открыть настройки VPN</button></div>
-          </div>
-          <label class="switch"><input type="checkbox" id="s-ipv6" /><span>Использовать IPv6 <small>Если выключено, IPv6 блокируется, чтобы не было утечек.</small></span></label>
-        </div>
 
-      </section>
-      <section class="settings-panel" id="settings-network" aria-labelledby="category-network" hidden>
-        <div class="card block form">
-          <h3><svg aria-hidden="true"><use href="#i-globe" /></svg>Подключение и DNS</h3>
+      <section class="settings-section" aria-labelledby="sec-net">
+        <h2 id="sec-net">Подключение и DNS</h2>
+        <div class="card form">
           <label>Ядро для VLESS / VMess / Trojan
             <select id="s-core">
               <option value="auto">Авто: sing-box, Xray для XHTTP</option>
               <option value="xray">Всегда Xray-core</option>
             </select>
           </label>
-          <label>DNS через VPN<input id="s-dns-remote" /></label>
-          <label>DNS напрямую<input id="s-dns-direct" /></label>
-          <label class="desktop-only">Порт системного прокси (0 — случайный)<input id="s-mixed" required type="number" min="0" max="65535" /></label>
-          <label>User-Agent для подписок<input id="s-ua" /></label>
+          <label>DNS через VPN<input id="s-dns-remote" class="mono-input" /></label>
+          <label>DNS напрямую<input id="s-dns-direct" class="mono-input" /></label>
+          <label class="desktop-only">Порт системного прокси (0 — случайный)<input id="s-mixed" class="mono-input" required type="number" min="0" max="65535" /></label>
+          <label>User-Agent для подписок<input id="s-ua" class="mono-input" /></label>
           <label>Подробность журнала
             <select id="s-log"><option>error</option><option>warn</option><option>info</option><option>debug</option></select>
           </label>
         </div>
+      </section>
 
-        <div class="card block android-only">
-          <h3><svg aria-hidden="true"><use href="#i-split" /></svg>Раздача VPN через точку доступа</h3>
-          <label class="switch"><input type="checkbox" id="s-lan" /><span>VPN для устройств, подключённых к телефону <small>Подключите устройство по Wi-Fi или USB и настройте на нём прокси. Для него действуют правила сайтов.</small></span></label>
+      <section class="settings-section android-only" aria-labelledby="sec-lan">
+        <h2 id="sec-lan">Раздача VPN через точку доступа</h2>
+        <div class="card list-card">
+          <label class="toggle-row"><span>VPN для устройств, подключённых к телефону<small>Подключите устройство по Wi-Fi или USB и настройте на нём прокси.</small></span><input type="checkbox" class="switch" id="s-lan" /></label>
           <div id="lan-info">
-            <label>Порт<input id="s-lan-port" required type="number" min="1024" max="65535" /></label>
+            <label class="field">Порт<input id="s-lan-port" class="mono-input" required type="number" min="1024" max="65535" /></label>
             <div class="lan-how">
               <b>Как подключить устройство</b>
               <ol>
@@ -270,9 +267,25 @@
                 <li>Укажите сервер и порт:</li>
               </ol>
               <div class="lan-addr" id="lan-addr"></div>
-              <p class="hint">Без этой настройки устройство пользуется интернетом телефона напрямую, мимо VPN. Через прокси идут браузеры и большинство приложений; игры и звонки могут идти мимо него.</p>
+              <p class="hint">Без этой настройки устройство пользуется интернетом телефона напрямую. Через прокси идут браузеры и большинство приложений; игры и звонки могут идти мимо него.</p>
             </div>
           </div>
+        </div>
+      </section>
+
+      <section class="about-card" aria-label="Версия и лицензия">
+        <div class="about-text">
+          <b>Tunnelka <span class="app-version"></span> · MIT License</b>
+          <span class="mono">sing-box (GPL-3.0) · Xray-core (MPL-2.0)</span>
+        </div>
+        <div class="btn-group">
+          <button class="btn small" id="update-check"><i class="symbol" aria-hidden="true">system_update</i><span>Проверить обновления</span></button>
+          <button class="btn small" id="open-logs"><i class="symbol" aria-hidden="true">terminal</i><span>Открыть журнал</span></button>
+        </div>
+        <div class="about-links">
+          <button class="link-chip" data-link="https://imvl1.github.io/Tunnelka_VPN/"><i class="symbol" aria-hidden="true">public</i>Сайт приложения</button>
+          <button class="link-chip" data-link="https://github.com/ImVl1/Tunnelka_VPN"><i class="symbol" aria-hidden="true">code</i>Исходный код на GitHub</button>
+          <button class="link-chip support" data-link="https://imvl1.github.io/donation/"><i class="symbol" aria-hidden="true">favorite</i>Поддержать проект</button>
         </div>
       </section>
     </section>
@@ -280,42 +293,41 @@
     <!-- Журнал -->
     <section id="view-logs" class="view">
       <header class="view-head">
-        <div><h2>Журнал</h2><p class="lead">Сообщения приложения и ядер</p></div>
+        <div><h1>Журнал</h1><p class="lead">Сообщения приложения и ядер.</p></div>
         <div class="head-actions">
-          <button class="btn" id="logs-copy">Скопировать</button>
-          <button class="btn" id="logs-clear">Очистить</button>
+          <button class="btn small" id="logs-copy"><i class="symbol" aria-hidden="true">content_copy</i><span>Скопировать</span></button>
+          <button class="btn small" id="logs-clear"><i class="symbol" aria-hidden="true">delete</i><span>Очистить</span></button>
         </div>
       </header>
-      <div class="pills log-filter" id="log-filter">
+      <div class="seg" id="log-filter" role="group" aria-label="Фильтр журнала">
         <button data-f="all" class="active">Всё</button>
         <button data-f="app">Только приложение</button>
       </div>
-      <pre id="log-box" class="card"></pre>
+      <pre id="log-box"></pre>
     </section>
   </main>
 
   <dialog id="target-dialog" aria-labelledby="target-title">
     <div class="picker-head">
-      <button class="btn square picker-back" type="button" aria-label="Назад"><svg><use href="#i-right" /></svg></button>
-      <h3 id="target-title">Доступ к интернету</h3>
+      <button class="icon-btn picker-back" type="button" aria-label="Назад"><i class="symbol" aria-hidden="true">arrow_back</i></button>
+      <h3 id="target-title">Куда направить</h3>
     </div>
-    <input type="search" id="target-search" placeholder="Сервер или подписка" aria-label="Поиск сервера или подписки" />
+    <label class="search"><i class="symbol" aria-hidden="true">search</i><input type="search" id="target-search" placeholder="Сервер или подписка" aria-label="Поиск сервера или подписки" /></label>
     <div class="target-list" id="target-list"></div>
   </dialog>
 
   <dialog id="proc-dialog" aria-labelledby="proc-title">
     <form method="dialog">
       <div class="picker-head">
-        <button class="btn square picker-back" type="button" aria-label="Назад"><svg><use href="#i-right" /></svg></button>
+        <button class="icon-btn picker-back" type="button" aria-label="Назад"><i class="symbol" aria-hidden="true">arrow_back</i></button>
         <h3 id="proc-title">Запущенные программы</h3>
       </div>
-      <input id="proc-filter" placeholder="Поиск" />
+      <label class="search"><i class="symbol" aria-hidden="true">search</i><input id="proc-filter" placeholder="Поиск" /></label>
       <div id="proc-list" class="proc-list"></div>
       <div class="row end"><button class="btn primary" value="close">Готово</button></div>
     </form>
   </dialog>
 
-  <!-- Меню подписки -->
   <dialog id="sub-menu" class="sheet">
     <form method="dialog">
       <h3 id="sub-menu-title"></h3>
@@ -324,7 +336,6 @@
     </form>
   </dialog>
 
-  <!-- QR-код подписки -->
   <dialog id="qr-dialog" class="sheet">
     <form method="dialog">
       <h3 id="qr-title"></h3>
@@ -342,7 +353,6 @@
     </form>
   </dialog>
 
-  <!-- Подтверждение удаления -->
   <dialog id="ask-dialog" class="sheet">
     <form method="dialog">
       <h3 id="ask-title"></h3>
@@ -351,7 +361,6 @@
     </form>
   </dialog>
 
-  <!-- Обновление приложения -->
   <dialog id="update-dialog" class="sheet">
     <form method="dialog">
       <h3 id="update-title"></h3>
@@ -362,11 +371,10 @@
     </form>
   </dialog>
 
-  <!-- Порядок подбора замены -->
   <dialog id="order-dialog" class="sheet">
     <form method="dialog">
-      <h3>Как подбирать замену</h3>
-      <p class="hint">Если выбранный сервер перестал отвечать, Tunnelka проверяет серверы по шагам сверху вниз. На каждом шаге выбирается первый ответивший сервер; если на шаге не ответил ни один — переход к следующему. Порядок меняется стрелками, ненужный шаг можно выключить.</p>
+      <h3>Порядок замены</h3>
+      <p class="hint">Если выбранный сервер перестал отвечать, Tunnelka проверяет серверы по шагам сверху вниз. На каждом шаге выбирается первый ответивший сервер; если не ответил ни один — переход к следующему. Порядок меняется стрелками, ненужный шаг можно выключить.</p>
       <div class="order" id="order-list"></div>
       <div class="order-last">Остальные серверы — первый ответивший</div>
       <p class="hint">Российские серверы («белый интернет») меняются только на российские, зарубежные — только на зарубежные.</p>
