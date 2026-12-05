@@ -1,7 +1,7 @@
 //! Загрузка и разбор подписок: base64/текстовые списки ссылок и JSON sing-box,
 //! заголовки profile-title, subscription-userinfo, profile-update-interval и т.п.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -160,6 +160,8 @@ fn servers_from_xray_json(v: &Value, seed: &str) -> Vec<Server> {
             xray: Some(ob),
             error: None,
             pinned_ip: None,
+            extra_addresses: vec![],
+            auto_addresses: vec![],
         });
     }
     out
@@ -227,6 +229,8 @@ fn servers_from_singbox_json(v: &Value, seed: &str) -> Vec<Server> {
             xray: None,
             error: None,
             pinned_ip: None,
+            extra_addresses: vec![],
+            auto_addresses: vec![],
         });
     }
     out
@@ -287,6 +291,89 @@ pub async fn fetch(
         return Err("в подписке не найдено ни одного сервера".into());
     }
     Ok(f)
+}
+
+/// Скачивает ответ как текст (без разбора подписки). Для вспомогательных
+/// запросов вроде «полный конфиг провайдера».
+pub async fn fetch_text(url: &str, user_agent: &str) -> Result<String, String> {
+    const MAX: usize = 8 * 1024 * 1024;
+    let resp = send(url, user_agent, None, None).await?;
+    if !resp.status().is_success() {
+        return Err(format!("сервер ответил {}", resp.status()));
+    }
+    let mut buf: Vec<u8> = Vec::new();
+    let mut resp = resp;
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        buf.extend_from_slice(&chunk);
+        if buf.len() > MAX {
+            return Err("ответ слишком большой".into());
+        }
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// Эндпоинты (адреса серверов) одного конфига Xray: все vnext/servers всех
+/// прокси-outbound'ов. DNS-адреса вида `tcp://…` пропускаются.
+fn config_endpoints(c: &Value) -> Vec<String> {
+    let mut out = vec![];
+    let Some(list) = c.get("outbounds").and_then(|o| o.as_array()) else { return out };
+    for ob in list {
+        let proto = ob.get("protocol").and_then(|p| p.as_str()).unwrap_or("");
+        if !matches!(proto, "vless" | "vmess" | "trojan" | "shadowsocks" | "hysteria") {
+            continue;
+        }
+        for key in ["vnext", "servers"] {
+            let Some(arr) = ob.get("settings").and_then(|s| s.get(key)).and_then(|a| a.as_array()) else { continue };
+            for e in arr {
+                let Some(a) = e.get("address").and_then(|a| a.as_str()) else { continue };
+                if !a.contains("://") && !out.iter().any(|x| x == a) {
+                    out.push(a.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Карта «адрес сервера → другие эндпоинты этого же сервера» из списка конфигов Xray.
+///
+/// Провайдеры отдают по User-Agent клиента массив конфигов — по одному на группу
+/// серверов, и в каждом лежат все адреса одной логической машины (балансировка).
+/// Общий конфиг-«помойка», где собраны адреса почти всех групп, отбрасывается:
+/// он считается общим, если делит хотя бы один адрес с 5+ другими конфигами.
+pub fn alternatives_from_configs(v: &Value) -> HashMap<String, Vec<String>> {
+    let configs: Vec<&Value> = match v {
+        Value::Array(a) if a.len() >= 2 => a.iter().collect(),
+        _ => return HashMap::new(), // один конфиг — не с чем сопоставлять
+    };
+    let mut eps: Vec<Vec<String>> = configs.iter().map(|c| config_endpoints(c)).filter(|e| !e.is_empty()).collect();
+    if eps.len() < 2 {
+        return HashMap::new();
+    }
+    // Отбрасываем общие конфиги-«помойки»: те, что делят адрес хотя бы с
+    // пятью другими конфигами.
+    let shared_with = |i: usize| {
+        (0..eps.len())
+            .filter(|&j| j != i)
+            .filter(|&j| eps[j].iter().any(|h| eps[i].iter().any(|x| x == h)))
+            .count()
+    };
+    let keep: Vec<usize> = (0..eps.len()).filter(|&i| shared_with(i) < 5).collect();
+    if keep.is_empty() {
+        return HashMap::new();
+    }
+    let mut map: HashMap<String, Vec<String>> = HashMap::new();
+    for &i in &keep {
+        for h in &eps[i] {
+            let entry = map.entry(h.clone()).or_default();
+            for other in &eps[i] {
+                if other != h && !entry.iter().any(|x| x == other) {
+                    entry.push(other.clone());
+                }
+            }
+        }
+    }
+    map
 }
 
 async fn send(
@@ -424,5 +511,35 @@ mod tests {
         assert!(f.servers[0].needs_xray());
         assert_eq!(f.servers[0].transport, "xhttp · reality");
         assert_eq!(f.servers[1].port, 8443);
+    }
+
+    #[test]
+    fn alternatives_map_from_configs() {
+        let cfg = |hosts: &[&str]| serde_json::json!({
+            "outbounds": hosts.iter().enumerate().map(|(i, h)| serde_json::json!({
+                "tag": format!("proxy-{i}"),
+                "protocol": "vless",
+                "settings": {"vnext": [{"address": h, "port": 443}]}
+            })).collect::<Vec<_>>()
+        });
+        // Общий конфиг-«помойка» делит адреса с пятью группами — должен отброситься.
+        let global = cfg(&["h1","h2","h3","h4","h5","h6","h7","h8","h9","h10","h11","h12","h13","h14","h15"]);
+        let arr = serde_json::json!([
+            global,
+            cfg(&["h1", "nl-main", "nl-alt1", "nl-alt2"]),
+            cfg(&["h2", "de-main", "de-alt"]),
+            cfg(&["h3", "fi-main"]),
+            cfg(&["h4", "lv-main"]),
+            cfg(&["h5", "pl-main"]),
+            cfg(&["h6", "us-main"]),
+        ]);
+        let map = alternatives_from_configs(&arr);
+        let nl = map.get("nl-main").cloned().unwrap_or_default();
+        assert!(nl.iter().any(|x| x == "nl-alt1") && nl.iter().any(|x| x == "nl-alt2"));
+        assert!(!nl.iter().any(|x| x == "de-main"), "чужие эндпоинты не должны попадать");
+        let de = map.get("de-main").cloned().unwrap_or_default();
+        assert!(de.iter().any(|x| x == "de-alt"));
+        // Один конфиг — сопоставлять не с чем.
+        assert!(alternatives_from_configs(&serde_json::json!([cfg(&["a"])] )).is_empty());
     }
 }

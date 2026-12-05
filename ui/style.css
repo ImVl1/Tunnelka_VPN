@@ -391,6 +391,21 @@ body.p-android .telemetry { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .ip-row .lbl { flex: 1; min-width: 0; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ip-row.on .lbl { color: var(--on-surface); font-weight: 600; }
 .ip-row .lbl.mono { font-family: var(--f-mono); font-size: 12.5px; }
+.ip-row .lbl small.ip-host { font-family: var(--f-body); font-size: 11px; color: var(--on-surface-variant); margin-left: 6px; }
+.ip-row.add .lbl { color: var(--on-surface-variant); }
+.radio.plus {
+  display: flex; align-items: center; justify-content: center;
+  width: 15px; height: 15px; border-radius: 50%; border: 2px dashed var(--outline-variant);
+  font-size: 11px; line-height: 1; color: var(--on-surface-variant); flex: none;
+}
+.ip-row.add:hover .radio.plus { border-color: var(--primary); color: var(--primary); }
+.ip-add-row { display: flex; gap: var(--g-sm); padding: 6px 12px; align-items: center; }
+.ip-add-row input {
+  flex: 1; min-width: 0; background: var(--surface-container); border: 1px solid var(--outline-variant);
+  border-radius: var(--r-sm); padding: 7px 10px; font-family: var(--f-mono); font-size: 12.5px; color: var(--on-surface);
+}
+.ip-add-row input:focus { outline: none; border-color: var(--primary); }
+.ip-add-row button { color: var(--primary); font-weight: 600; padding: 4px 8px; flex: none; }
 .empty {
   grid-column: 1 / -1; padding: var(--g-xl); text-align: center; color: var(--on-surface-variant);
   border: 1px dashed var(--outline-variant); border-radius: var(--r-lg); background: var(--surface-low);

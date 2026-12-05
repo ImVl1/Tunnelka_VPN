@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use engine::{Engine, Paths, Persisted, Status, Traffic};
+use engine::{Engine, Paths, Persisted, ServerIp, Status, Traffic};
 use tauri::{Manager, State};
 use tunnelka_core::Settings;
 
@@ -72,8 +72,13 @@ async fn select_server(e: E<'_>, id: String) -> Result<Status, String> {
 }
 
 #[tauri::command]
-async fn server_ips(e: E<'_>, id: String) -> Result<Vec<String>, String> {
+async fn server_ips(e: E<'_>, id: String) -> Result<Vec<ServerIp>, String> {
     Ok(e.server_ips(&id).await)
+}
+
+#[tauri::command]
+async fn add_server_address(e: E<'_>, id: String, address: String) -> Result<Status, String> {
+    e.add_server_address(&id, address).await
 }
 
 #[tauri::command]
@@ -485,6 +490,7 @@ pub fn run() {
             remove_server,
             select_server,
             server_ips,
+            add_server_address,
             ping_ip,
             pin_server_ip,
             connect,

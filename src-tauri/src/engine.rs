@@ -113,6 +113,15 @@ struct Rt {
     monitor_at: u64,
 }
 
+/// Один адрес сервера для списка выбора IP.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ServerIp {
+    /// Доменное имя (пусто, если адрес уже IP).
+    pub host: String,
+    /// Разрешённый или добавленный пользователем IP (пусто, если домен не разрешился).
+    pub ip: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Status {
     pub platform: &'static str,
@@ -417,10 +426,18 @@ impl Engine {
     // Подписки
     // -----------------------------------------------------------------------
 
+    /// Скачивает подписку и пробует найти другие адреса каждого сервера
+    /// (см. `enrich_alternatives`).
+    async fn fetch(&self, url: &str, seed: &str, sub_id: Option<&str>) -> Result<Fetched, String> {
+        let mut f = self.fetch_inner(url, seed, sub_id).await?;
+        self.enrich_alternatives(url, &mut f).await;
+        Ok(f)
+    }
+
     /// Скачивает подписку: напрямую (с запасным DNS-over-HTTPS), а если сайт
     /// подписки заблокирован — через VPN: работающее подключение или временно
     /// запущенное ядро с уже известными серверами.
-    async fn fetch(&self, url: &str, seed: &str, sub_id: Option<&str>) -> Result<Fetched, String> {
+    async fn fetch_inner(&self, url: &str, seed: &str, sub_id: Option<&str>) -> Result<Fetched, String> {
         let ua = self.state.lock().unwrap().settings.user_agent.clone();
         let first = match subscription::fetch(url, &ua, seed, None).await {
             Ok(f) => return Ok(f),
@@ -446,6 +463,32 @@ impl Engine {
         let res = self.fetch_via_temp(&tc, &servers, url, &ua, seed).await;
         drop(tc);
         res.map_err(|e| format!("{first}; через VPN: {e}"))
+    }
+
+    /// Best-effort: тот же адрес подписки с User-Agent клиента Xray часто отдаёт
+    /// полный конфиг провайдера — массив конфигов, по одному на группу серверов,
+    /// с всеми эндпоинтами каждой машины. Из него находим другие адреса каждого
+    /// сервера. Не удалось — молча пропускаем.
+    async fn enrich_alternatives(&self, url: &str, f: &mut Fetched) {
+        let body = match subscription::fetch_text(url, "v2rayNG/1.8.7").await {
+            Ok(b) => b,
+            Err(_) => return,
+        };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) else { return };
+        let map = subscription::alternatives_from_configs(&v);
+        if map.is_empty() {
+            return;
+        }
+        let mut found = 0;
+        for s in &mut f.servers {
+            if let Some(alts) = map.get(&s.address) {
+                s.auto_addresses = alts.clone();
+                found += 1;
+            }
+        }
+        if found > 0 {
+            self.log(format!("[app] найдены дополнительные адреса серверов: {found} шт."));
+        }
     }
 
     /// Перебирает живые серверы во временном ядре и скачивает подписку через первый рабочий.
@@ -670,13 +713,19 @@ impl Engine {
             if let Some(sub) = st.subscriptions.iter_mut().find(|s| s.id == id) {
                 match &res {
                     Ok(f) => {
-                        // Закреплённые IP сохраняются между обновлениями подписки
-                        // (сверяем по идентификатору сервера).
+                        // Закреплённые IP и добавленные адреса сохраняются между
+                        // обновлениями подписки (сверяем по идентификатору сервера).
                         let mut fresh = f.servers.clone();
                         for s in &mut fresh {
-                            if s.pinned_ip.is_none() {
-                                if let Some(old) = sub.servers.iter().find(|x| x.id == s.id) {
+                            if let Some(old) = sub.servers.iter().find(|x| x.id == s.id) {
+                                if s.pinned_ip.is_none() {
                                     s.pinned_ip = old.pinned_ip.clone();
+                                }
+                                s.extra_addresses = old.extra_addresses.clone();
+                                // Найденные адреса: свежие перезаписывают, но если
+                                // поиск при этом обновлении не удался — старые остаются.
+                                if s.auto_addresses.is_empty() {
+                                    s.auto_addresses = old.auto_addresses.clone();
                                 }
                             }
                         }
@@ -2303,35 +2352,85 @@ impl Engine {
         Ok(self.status())
     }
 
-    /// A-записи адреса сервера. Если адрес уже IP — возвращается он один.
-    /// Пустой список — домен не разрешился или это UDP-сервер без TCP.
-    pub async fn server_ips(&self, id: &str) -> Vec<String> {
+    /// Адреса сервера для списка выбора IP: основной адрес (с разрешённым
+    /// доменом) и дополнительные, добавленные пользователем.
+    pub async fn server_ips(&self, id: &str) -> Vec<ServerIp> {
         let found = {
             let st = self.state.lock().unwrap();
             st.subscriptions
                 .iter()
                 .flat_map(|s| s.servers.iter())
                 .find(|x| x.id == id)
-                .map(|x| (x.address.clone(), x.port))
+                .map(|x| (x.address.clone(), x.port, x.extra_addresses.clone(), x.auto_addresses.clone()))
         };
-        let Some((address, port)) = found else { return vec![]; };
+        let Some((address, port, extra, auto)) = found else { return vec![]; };
+        let mut out: Vec<ServerIp> = vec![];
         if address.parse::<std::net::IpAddr>().is_ok() {
-            return vec![address];
-        }
-        tokio::time::timeout(Duration::from_secs(5), async move {
-            let mut out: Vec<String> = vec![];
-            if let Ok(addrs) = tokio::net::lookup_host((address.as_str(), port)).await {
-                for a in addrs {
-                    let s = a.ip().to_string();
-                    if !out.contains(&s) {
-                        out.push(s);
+            out.push(ServerIp { host: String::new(), ip: address.clone() });
+        } else {
+            // Домен может отдавать несколько A-записей — показываем все.
+            let host = address.clone();
+            let ips = tokio::time::timeout(Duration::from_secs(5), async move {
+                let mut out: Vec<String> = vec![];
+                if let Ok(addrs) = tokio::net::lookup_host((host.as_str(), port)).await {
+                    for a in addrs {
+                        let s = a.ip().to_string();
+                        if !out.contains(&s) {
+                            out.push(s);
+                        }
                     }
                 }
+                out
+            })
+            .await
+            .unwrap_or_default();
+            if ips.is_empty() {
+                // Домен не разрешился — всё равно показываем его в списке.
+                out.push(ServerIp { host: address.clone(), ip: String::new() });
+            } else {
+                for ip in ips {
+                    out.push(ServerIp { host: address.clone(), ip });
+                }
             }
-            out
-        })
-        .await
-        .unwrap_or_default()
+        }
+        for e in extra.iter().chain(auto.iter()) {
+            let e = e.trim();
+            if e.is_empty() || e == address.as_str() || out.iter().any(|o| o.ip == e) {
+                continue;
+            }
+            out.push(ServerIp { host: String::new(), ip: e.to_string() });
+        }
+        out
+    }
+
+    /// Добавить свой адрес (IP или хост) к серверу — например, из панели
+    /// провайдера. Пустая строка — удалить все добавленные адреса.
+    pub async fn add_server_address(
+        self: &Arc<Self>,
+        id: &str,
+        address: String,
+    ) -> Result<Status, String> {
+        let address = address.trim().to_string();
+        if !address.is_empty() && !valid_host_or_ip(&address) {
+            return Err("некорректный адрес — ожидается IP или домен".into());
+        }
+        {
+            let mut st = self.state.lock().unwrap();
+            let sub = st
+                .subscriptions
+                .iter_mut()
+                .find(|s| s.servers.iter().any(|x| x.id == id))
+                .ok_or("сервер не найден")?;
+            let srv = sub.servers.iter_mut().find(|x| x.id == id).unwrap();
+            if address.is_empty() {
+                srv.extra_addresses.clear();
+            } else if !srv.extra_addresses.contains(&address) {
+                srv.extra_addresses.push(address);
+            }
+        }
+        self.save();
+        let _ = self.restart_if_running().await;
+        Ok(self.status())
     }
 
     /// TCP-пинг конкретного адреса (0 — нет ответа). Для списка IP сервера.
@@ -2344,8 +2443,8 @@ impl Engine {
     pub async fn pin_server_ip(self: &Arc<Self>, id: &str, ip: Option<String>) -> Result<Status, String> {
         let ip = ip.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         if let Some(s) = &ip {
-            if s.parse::<std::net::IpAddr>().is_err() {
-                return Err("некорректный IP-адрес".into());
+            if !valid_host_or_ip(s) {
+                return Err("некорректный адрес — ожидается IP или домен".into());
             }
         }
         {
@@ -3082,6 +3181,16 @@ async fn tcp_rtt(host: &str, port: u16, bypass_tun: bool) -> Option<i64> {
         .await
         .ok()
         .flatten()
+}
+
+/// Простой домен или IP без пробелов и мусора.
+fn valid_host_or_ip(s: &str) -> bool {
+    if s.parse::<std::net::IpAddr>().is_ok() {
+        return true;
+    }
+    !s.is_empty()
+        && s.len() <= 253
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || ".-:".contains(c))
 }
 
 async fn tcp_ping(host: &str, port: u16) -> Option<i64> {

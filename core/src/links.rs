@@ -83,6 +83,8 @@ pub fn link_to_server(link: &str, id_seed: &str) -> Option<Server> {
                 xray: None,
                 error: Some(e.clone()),
                 pinned_ip: None,
+                extra_addresses: vec![],
+                auto_addresses: vec![],
             });
         }
     };
@@ -98,6 +100,8 @@ pub fn link_to_server(link: &str, id_seed: &str) -> Option<Server> {
         xray: xr.ok().map(|x| x.outbound),
         error: None,
         pinned_ip: None,
+        extra_addresses: vec![],
+        auto_addresses: vec![],
     })
 }
 

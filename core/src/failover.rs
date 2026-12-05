@@ -77,6 +77,8 @@ mod tests {
             xray: None,
             error: None,
             pinned_ip: None,
+            extra_addresses: vec![],
+            auto_addresses: vec![],
         }
     }
 
