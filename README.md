@@ -36,6 +36,7 @@
 
 **Connection.**
 - Automatic selection of the lowest-latency server — per subscription, plus "Auto+" across all subscriptions. Switching between servers without dropping the connection.
+- If a server address has multiple IPs, you can pin a specific one: the arrow next to the server opens an IP list with per-IP latency.
 - While the VPN is on, Tunnelka keeps checking the connection. If a server goes down, it switches to a similar working one: same connection type first, then same country (the order is configurable). On Android this works even when the app is closed.
 - "Whitelist internet": all traffic goes through Russian servers, so they keep working when a mobile carrier only allows whitelisted sites.
 - Windows: TUN mode (all traffic on the computer) or system proxy. If your ISP breaks TUN, the app falls back to the system proxy on its own.

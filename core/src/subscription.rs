@@ -159,6 +159,7 @@ fn servers_from_xray_json(v: &Value, seed: &str) -> Vec<Server> {
             outbound: None,
             xray: Some(ob),
             error: None,
+            pinned_ip: None,
         });
     }
     out
@@ -225,6 +226,7 @@ fn servers_from_singbox_json(v: &Value, seed: &str) -> Vec<Server> {
             outbound: Some(outbound),
             xray: None,
             error: None,
+            pinned_ip: None,
         });
     }
     out

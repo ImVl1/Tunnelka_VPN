@@ -7,6 +7,10 @@ const $$ = (s) => [...document.querySelectorAll(s)];
 let data = null;          // { settings, subscriptions, selected }
 let status = null;
 let pings = {};           // id сервера → мс (0 — нет ответа, -1 — UDP)
+const serverIps = new Map();   // id сервера → [ip] — A-записи его адреса
+const ipPings = {};            // `id|ip` → мс конкретного IP
+const ipsBusy = new Set();     // id/ключи, которые сейчас резолвятся или пингуются
+let openIpMenu = null;         // id сервера с раскрытым списком IP
 let activeSub = null;     // открытая вкладка подписки
 let lastTraffic = null;   // { up, down, t }
 let view = "home";
@@ -61,6 +65,7 @@ async function reload() {
     activeSub = selectedSubId() ?? data.subscriptions[0]?.id ?? null;
   }
   render();
+  refreshServerIps();
 }
 
 function openUrl(url) {
@@ -129,6 +134,11 @@ for (const sel of ["#home-server-list", "#server-list", "#auto-all"]) {
   const box = $(sel);
   box.addEventListener("click", async (e) => {
     if (e.target.closest("[data-del]")) return;
+    // Стрелка IP и строки списка IP не выбирают сервер.
+    const tog = e.target.closest("[data-ip-toggle]");
+    if (tog) { toggleIpMenu(tog.dataset.ipToggle); return; }
+    const row = e.target.closest("[data-ip-pick]");
+    if (row) { await pickServerIp(row.dataset.ipPick, row.dataset.ip || null); return; }
     const tile = e.target.closest("[data-server]");
     if (!tile || tile.classList.contains("disabled")) return;
     await pickServer(tile.dataset.server);
@@ -136,7 +146,7 @@ for (const sel of ["#home-server-list", "#server-list", "#auto-all"]) {
   box.addEventListener("keydown", (e) => {
     if (e.key !== "Enter" && e.key !== " ") return;
     const tile = e.target.closest("[data-server]");
-    if (!tile || e.target.closest("[data-del]")) return;
+    if (!tile || e.target.closest("[data-del], [data-ip-toggle], [data-ip-pick]")) return;
     e.preventDefault();
     tile.click();
   });
@@ -310,25 +320,136 @@ function pingHtml(id) {
 function serverTileHtml(s, group) {
   const ok = !!(s.outbound || s.xray);
   const sel = data.selected === s.id;
+  const multi = serverIpsFor(s).length > 1;
   return `
     <div class="tile ${sel ? "sel" : ""} ${ok ? "" : "disabled"}" data-server="${esc(s.id)}" role="button" tabindex="${ok ? "0" : "-1"}" ${ok ? "" : `title="${esc(s.error ?? "")}"`}>
       <span class="tile-body">
         <span class="tile-name"><b>${esc(s.name)}</b>${ok && sel ? '<i class="dot"></i>' : ""}</span>
         ${ok
-          ? `<small>${esc([s.protocol, s.transport].filter(Boolean).join(" · "))}${s.xray && !s.outbound ? ' <b class="xr" title="Работает через ядро Xray">Xray</b>' : ""}</small>`
+          ? `<small>${esc([s.protocol, s.transport].filter(Boolean).join(" · "))}${s.pinned_ip ? ` <b class="xr" title="Закреплённый IP">${esc(s.pinned_ip)}</b>` : ""}${s.xray && !s.outbound ? ' <b class="xr" title="Работает через ядро Xray">Xray</b>' : ""}</small>`
           : `<small class="err">${esc(s.error ?? "Сервер недоступен")}</small>`}
       </span>
       <span class="tile-end">
         ${ok ? pingCell(s) : ""}
+        ${ok && multi ? `<button type="button" class="icon-btn ghost ip-toggle ${openIpMenu === s.id ? "open" : ""}" data-ip-toggle="${esc(s.id)}" title="Выбрать IP-адрес" aria-label="Выбрать IP-адрес"><i class="symbol">expand_more</i></button>` : ""}
         ${group?.id === "manual" ? `<button type="button" class="icon-btn ghost del" data-del="${esc(s.id)}" title="Удалить сервер" aria-label="Удалить сервер"><i class="symbol">close</i></button>` : ""}
       </span>
     </div>`;
 }
 
+// ---------------------------------------------------------------------------
+// выбор конкретного IP у сервера (когда у хоста несколько A-записей)
+// ---------------------------------------------------------------------------
+
+const isIpLiteral = (h) => /^\d+(\.\d+){3}$/.test(h) || h.includes(":");
+const serverIpsFor = (s) => serverIps.get(s.id) ?? [];
+const findServer = (id) => data?.subscriptions.flatMap((x) => x.servers).find((x) => x.id === id);
+
+/** Разрешить адреса всех серверов; стрелка появляется только у мульти-IP. */
+async function refreshServerIps() {
+  if (!data) return;
+  let changed = false;
+  const jobs = [];
+  for (const sub of data.subscriptions) {
+    for (const s of sub.servers) {
+      if (!(s.outbound || s.xray) || isIpLiteral(s.address)) continue;
+      if (serverIps.has(s.id) || ipsBusy.has(s.id)) continue;
+      ipsBusy.add(s.id);
+      jobs.push(
+        invoke("server_ips", { id: s.id })
+          .then((ips) => {
+            serverIps.set(s.id, ips ?? []);
+            if ((ips?.length ?? 0) > 1) changed = true;
+          })
+          .catch(() => serverIps.set(s.id, []))
+          .finally(() => ipsBusy.delete(s.id)),
+      );
+    }
+  }
+  await Promise.all(jobs);
+  if (!changed) return;
+  if (view === "servers") renderServers();
+  else if (view === "home") renderHomeServers();
+}
+
+function toggleIpMenu(id) {
+  openIpMenu = openIpMenu === id ? null : id;
+  if (view === "servers") renderServers();
+  else renderHomeServers();
+  if (openIpMenu) pingServerIps(id);
+}
+
+/** Пинг каждого IP открытого списка (результаты появляются по мере готовности). */
+async function pingServerIps(id) {
+  const s = findServer(id);
+  if (!s) return;
+  const udp = ["hysteria2", "tuic", "hysteria"].includes(s.protocol);
+  for (const ip of serverIpsFor(s)) {
+    const key = `${id}|${ip}`;
+    if (key in ipPings || ipsBusy.has(key)) continue;
+    if (udp) { ipPings[key] = -1; paintIpPings(); continue; }
+    ipsBusy.add(key);
+    invoke("ping_ip", { host: ip, port: s.port })
+      .then((ms) => { ipPings[key] = ms ?? 0; })
+      .catch(() => { ipPings[key] = 0; })
+      .finally(() => { ipsBusy.delete(key); paintIpPings(); });
+  }
+}
+
+function paintIpPings() {
+  for (const el of $$("[data-ipping]")) {
+    const v = ipPings[el.dataset.ipping];
+    if (v === undefined) { el.textContent = "…"; continue; }
+    const p = v === -1
+      ? { cls: "", text: "UDP" }
+      : !v ? { cls: "bad", text: "нет ответа" }
+        : { cls: v < 200 ? "good" : v < 500 ? "mid" : "bad", text: `${v} мс` };
+    el.className = `ping ${p.cls}`;
+    el.textContent = p.text;
+  }
+}
+
+/** Раскрывающийся список IP под плиткой сервера. */
+function ipDropHtml(s) {
+  const ap = pingHtml(s.id);
+  const rows = [`
+    <button type="button" class="ip-row ${!s.pinned_ip ? "on" : ""}" data-ip-pick="${esc(s.id)}" data-ip="">
+      <span class="radio"></span><span class="lbl">Авто · лучший IP</span>
+      <span class="ping ${ap.cls}">${esc(ap.text)}</span>
+    </button>`];
+  for (const ip of serverIpsFor(s)) {
+    const v = ipPings[`${s.id}|${ip}`];
+    let cls = "", text = "…";
+    if (v !== undefined) {
+      if (v === -1) { text = "UDP"; }
+      else if (!v) { cls = "bad"; text = "нет ответа"; }
+      else { cls = v < 200 ? "good" : v < 500 ? "mid" : "bad"; text = `${v} мс`; }
+    }
+    rows.push(`
+    <button type="button" class="ip-row ${s.pinned_ip === ip ? "on" : ""}" data-ip-pick="${esc(s.id)}" data-ip="${esc(ip)}">
+      <span class="radio"></span><span class="lbl mono">${esc(ip)}</span>
+      <span class="ping ${cls}" data-ipping="${esc(`${s.id}|${ip}`)}">${esc(text)}</span>
+    </button>`);
+  }
+  return `<div class="ip-drop" data-ipdrop="${esc(s.id)}">${rows.join("")}</div>`;
+}
+
+/** Плитка + раскрытый список IP (если открыт). */
+function serverBlockHtml(s, group) {
+  const multi = serverIpsFor(s).length > 1 && !!(s.outbound || s.xray);
+  return serverTileHtml(s, group) + (multi && openIpMenu === s.id ? ipDropHtml(s) : "");
+}
+
+async function pickServerIp(id, ip) {
+  openIpMenu = null;
+  await call("pin_server_ip", { id, ip }, ip ? `Подключаемся к ${ip}` : "Автовыбор IP включён");
+  await reload();
+}
+
 function renderHomeServers() {
   const group = data.subscriptions.find(s => s.id === activeSub);
   const servers = (group?.servers ?? []).slice(0, 6);
-  $("#home-server-list").innerHTML = servers.map((s) => serverTileHtml(s)).join("")
+  $("#home-server-list").innerHTML = servers.map((s) => serverBlockHtml(s)).join("")
     || '<div class="empty">Добавьте подписку, чтобы здесь появились серверы.</div>';
   const chip = $("#home-auto");
   chip.hidden = !(usableCount() > 1);
@@ -447,7 +568,7 @@ function renderServers() {
   for (const group of query ? subs : sub ? [sub] : []) {
     const matches = query ? matchingServers(group, query) : group.servers;
     if (query && matches.length) rows.push(`<h3 class="result-heading">${esc(group.name)}</h3>`);
-    for (const s of matches) rows.push(serverTileHtml(s, group));
+    for (const s of matches) rows.push(serverBlockHtml(s, group));
   }
   $("#server-list").innerHTML = rows.join("") || `<div class="empty">${!sub ? "Добавьте ссылку на подписку из бота или личного кабинета вашего VPN — серверы появятся здесь." : query ? "Серверы не найдены" : "В подписке нет серверов"}</div>`;
   $$("#server-list [data-del]").forEach((b) => (b.onclick = async () => { await call("remove_server", { id: b.dataset.del }); await reload(); }));

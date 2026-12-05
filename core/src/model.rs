@@ -25,6 +25,10 @@ pub struct Server {
     /// Причина, по которой сервер нельзя использовать.
     #[serde(default)]
     pub error: Option<String>,
+    /// Закреплённый IP-адрес подключения (когда у хоста несколько A-записей).
+    /// None — адрес выбирает ядро само. SNI при этом остаётся доменным именем.
+    #[serde(default)]
+    pub pinned_ip: Option<String>,
 }
 
 impl Server {

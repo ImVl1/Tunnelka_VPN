@@ -72,6 +72,21 @@ async fn select_server(e: E<'_>, id: String) -> Result<Status, String> {
 }
 
 #[tauri::command]
+async fn server_ips(e: E<'_>, id: String) -> Result<Vec<String>, String> {
+    Ok(e.server_ips(&id).await)
+}
+
+#[tauri::command]
+async fn ping_ip(e: E<'_>, host: String, port: u16) -> Result<i64, String> {
+    Ok(e.ping_ip(host, port).await)
+}
+
+#[tauri::command]
+async fn pin_server_ip(e: E<'_>, id: String, ip: Option<String>) -> Result<Status, String> {
+    e.pin_server_ip(&id, ip).await
+}
+
+#[tauri::command]
 async fn connect(e: E<'_>) -> Result<Status, String> {
     e.connect().await
 }
@@ -469,6 +484,9 @@ pub fn run() {
             add_manual,
             remove_server,
             select_server,
+            server_ips,
+            ping_ip,
+            pin_server_ip,
             connect,
             disconnect,
             unblock,

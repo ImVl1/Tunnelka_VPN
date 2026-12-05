@@ -482,6 +482,28 @@ pub fn primary(v: &Value) -> &Value {
     .unwrap_or(v)
 }
 
+/// Заменить все поля `address` (адреса серверов) внутри outbound Xray на закреплённый IP.
+/// SNI (`serverName`) не трогаем — TLS по-прежнему проверяется по домену.
+pub fn pin_addresses(v: &mut Value, ip: &str) {
+    match v {
+        Value::Object(map) => {
+            for (k, val) in map.iter_mut() {
+                if k == "address" && val.is_string() {
+                    *val = json!(ip);
+                } else {
+                    pin_addresses(val, ip);
+                }
+            }
+        }
+        Value::Array(arr) => {
+            for x in arr.iter_mut() {
+                pin_addresses(x, ip);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Домены всех серверов связки (для прямого DNS).
 pub fn hosts(v: &Value) -> Vec<String> {
     let list: Vec<&Value> = if is_bundle(v) {

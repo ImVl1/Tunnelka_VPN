@@ -376,7 +376,11 @@ pub fn build(input: &BuildInput) -> Result<Built, String> {
                 }
                 continue;
             }
-            let xv = s.xray.clone().unwrap();
+            let mut xv = s.xray.clone().unwrap();
+            // Закреплённый IP: подключаемся к конкретному адресу, SNI — домен.
+            if let Some(ip) = &s.pinned_ip {
+                xray::pin_addresses(&mut xv, ip);
+            }
             xray_hosts.extend(xray::hosts(&xv));
             let parts = xray::expand(&xv);
             let socks = |tag: &str, port: u16| {
@@ -420,6 +424,13 @@ pub fn build(input: &BuildInput) -> Result<Built, String> {
         } else {
             let mut ob = s.outbound.clone().ok_or("сервер без конфигурации")?;
             ob["tag"] = json!(s.id);
+            // Закреплённый IP: sing-box подключается к конкретному адресу,
+            // server_name (SNI) остаётся доменным и проверка сертификата не ломается.
+            if let Some(ip) = &s.pinned_ip {
+                if ob.get("server").is_some() {
+                    ob["server"] = json!(ip);
+                }
+            }
             ob
         };
         tags.push(s.id.clone());
@@ -1004,6 +1015,20 @@ mod tests {
                 assert!(build(&params).is_err());
             }
         }
+    }
+
+    #[test]
+    fn pinned_ip_replaces_server_but_keeps_sni() {
+        let mut servers = servers();
+        servers[0].pinned_ip = Some("93.184.216.34".into());
+        let st = Settings::default();
+        let runtime = rt();
+        let cfg = build(&input(&st, &servers, &servers[0].id, &runtime)).unwrap().singbox;
+        let ob = cfg["outbounds"].as_array().unwrap()
+            .iter().find(|o| o["tag"] == servers[0].id).unwrap();
+        assert_eq!(ob["server"], "93.184.216.34");
+        // SNI остаётся доменным — проверка сертификата не ломается.
+        assert_eq!(ob["tls"]["server_name"], "x.com");
     }
 
     #[test]

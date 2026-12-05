@@ -76,6 +76,7 @@ mod tests {
             outbound: Some(json!({})),
             xray: None,
             error: None,
+            pinned_ip: None,
         }
     }
 

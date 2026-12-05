@@ -670,14 +670,24 @@ impl Engine {
             if let Some(sub) = st.subscriptions.iter_mut().find(|s| s.id == id) {
                 match &res {
                     Ok(f) => {
-                        if sub.servers != f.servers {
+                        // Закреплённые IP сохраняются между обновлениями подписки
+                        // (сверяем по идентификатору сервера).
+                        let mut fresh = f.servers.clone();
+                        for s in &mut fresh {
+                            if s.pinned_ip.is_none() {
+                                if let Some(old) = sub.servers.iter().find(|x| x.id == s.id) {
+                                    s.pinned_ip = old.pinned_ip.clone();
+                                }
+                            }
+                        }
+                        if sub.servers != fresh {
                             changed = true;
                         }
                         if let Some(t) = &f.title {
                             sub.name = t.clone();
                         }
                         sub.info = f.info.clone();
-                        sub.servers = f.servers.clone();
+                        sub.servers = fresh;
                         sub.updated_at = now();
                         if let Some(h) = f.update_interval_h {
                             sub.update_interval_h = h;
@@ -2290,6 +2300,69 @@ impl Engine {
         };
         let me = self.clone();
         tauri::async_runtime::spawn(async move { me.health_watch(gen).await });
+        Ok(self.status())
+    }
+
+    /// A-записи адреса сервера. Если адрес уже IP — возвращается он один.
+    /// Пустой список — домен не разрешился или это UDP-сервер без TCP.
+    pub async fn server_ips(&self, id: &str) -> Vec<String> {
+        let found = {
+            let st = self.state.lock().unwrap();
+            st.subscriptions
+                .iter()
+                .flat_map(|s| s.servers.iter())
+                .find(|x| x.id == id)
+                .map(|x| (x.address.clone(), x.port))
+        };
+        let Some((address, port)) = found else { return vec![]; };
+        if address.parse::<std::net::IpAddr>().is_ok() {
+            return vec![address];
+        }
+        tokio::time::timeout(Duration::from_secs(5), async move {
+            let mut out: Vec<String> = vec![];
+            if let Ok(addrs) = tokio::net::lookup_host((address.as_str(), port)).await {
+                for a in addrs {
+                    let s = a.ip().to_string();
+                    if !out.contains(&s) {
+                        out.push(s);
+                    }
+                }
+            }
+            out
+        })
+        .await
+        .unwrap_or_default()
+    }
+
+    /// TCP-пинг конкретного адреса (0 — нет ответа). Для списка IP сервера.
+    pub async fn ping_ip(&self, host: String, port: u16) -> i64 {
+        tcp_ping(&host, port).await.unwrap_or(0)
+    }
+
+    /// Закрепить или снять закрепление IP у сервера. Если VPN запущен —
+    /// перезапуск с новым конфигом, чтобы адрес применился сразу.
+    pub async fn pin_server_ip(self: &Arc<Self>, id: &str, ip: Option<String>) -> Result<Status, String> {
+        let ip = ip.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        if let Some(s) = &ip {
+            if s.parse::<std::net::IpAddr>().is_err() {
+                return Err("некорректный IP-адрес".into());
+            }
+        }
+        {
+            let mut st = self.state.lock().unwrap();
+            let sub = st
+                .subscriptions
+                .iter_mut()
+                .find(|s| s.servers.iter().any(|x| x.id == id))
+                .ok_or("сервер не найден")?;
+            sub.servers
+                .iter_mut()
+                .find(|x| x.id == id)
+                .unwrap()
+                .pinned_ip = ip;
+        }
+        self.save();
+        let _ = self.restart_if_running().await;
         Ok(self.status())
     }
 

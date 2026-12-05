@@ -371,6 +371,26 @@ body.p-android .telemetry { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .ping.bad { color: var(--on-surface-variant); }
 .ping.fail { color: var(--error); }
 .result-heading { grid-column: 1 / -1; font: 500 11px/16px var(--f-body); letter-spacing: .2px; color: var(--on-surface-variant); margin-top: var(--g-sm); }
+
+/* ---------- выбор IP сервера (несколько A-записей у хоста) ---------- */
+.icon-btn.ip-toggle .symbol { transition: transform .15s var(--ease); }
+.icon-btn.ip-toggle.open .symbol { transform: rotate(180deg); }
+.ip-drop {
+  grid-column: 1 / -1; display: flex; flex-direction: column; gap: 2px;
+  background: var(--surface-high); border: 1px solid var(--outline-variant);
+  border-radius: var(--r-md); padding: var(--g-xs); margin-top: calc(-1 * var(--g-sm));
+}
+.ip-row {
+  display: flex; align-items: center; gap: var(--g-md); width: 100%;
+  padding: 9px 12px; border-radius: var(--r-sm); cursor: pointer; text-align: left;
+}
+.ip-row:hover { background: var(--surface-highest); }
+.ip-row .radio { width: 15px; height: 15px; border-radius: 50%; border: 2px solid var(--on-surface-variant); flex: none; position: relative; }
+.ip-row.on .radio { border-color: var(--primary); }
+.ip-row.on .radio::after { content: ""; position: absolute; inset: 3px; border-radius: 50%; background: var(--primary); }
+.ip-row .lbl { flex: 1; min-width: 0; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ip-row.on .lbl { color: var(--on-surface); font-weight: 600; }
+.ip-row .lbl.mono { font-family: var(--f-mono); font-size: 12.5px; }
 .empty {
   grid-column: 1 / -1; padding: var(--g-xl); text-align: center; color: var(--on-surface-variant);
   border: 1px dashed var(--outline-variant); border-radius: var(--r-lg); background: var(--surface-low);

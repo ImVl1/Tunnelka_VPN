@@ -82,6 +82,7 @@ pub fn link_to_server(link: &str, id_seed: &str) -> Option<Server> {
                 outbound: None,
                 xray: None,
                 error: Some(e.clone()),
+                pinned_ip: None,
             });
         }
     };
@@ -96,6 +97,7 @@ pub fn link_to_server(link: &str, id_seed: &str) -> Option<Server> {
         outbound: sb.ok().map(|p| p.outbound),
         xray: xr.ok().map(|x| x.outbound),
         error: None,
+        pinned_ip: None,
     })
 }
 
