@@ -2398,7 +2398,35 @@ impl Engine {
             if e.is_empty() || e == address.as_str() || out.iter().any(|o| o.ip == e) {
                 continue;
             }
-            out.push(ServerIp { host: String::new(), ip: e.to_string() });
+            if e.parse::<std::net::IpAddr>().is_ok() {
+                out.push(ServerIp { host: String::new(), ip: e.to_string() });
+                continue;
+            }
+            // Дополнительный адрес — домен: разрешаем его, чтобы в списке были IP.
+            let ips = tokio::time::timeout(Duration::from_secs(5), async move {
+                let mut v: Vec<String> = vec![];
+                if let Ok(addrs) = tokio::net::lookup_host((e, port)).await {
+                    for a in addrs {
+                        let s = a.ip().to_string();
+                        if !v.contains(&s) {
+                            v.push(s);
+                        }
+                    }
+                }
+                v
+            })
+            .await
+            .unwrap_or_default();
+            if ips.is_empty() {
+                // Не разрешился — показываем домен как есть.
+                out.push(ServerIp { host: e.to_string(), ip: String::new() });
+            } else {
+                for ip in ips {
+                    if !out.iter().any(|o| o.ip == ip) {
+                        out.push(ServerIp { host: e.to_string(), ip });
+                    }
+                }
+            }
         }
         out
     }

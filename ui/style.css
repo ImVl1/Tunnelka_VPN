@@ -377,11 +377,12 @@ body.p-android .telemetry { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .icon-btn.ip-toggle.open .symbol { transform: rotate(180deg); }
 .ip-drop {
   grid-column: 1 / -1; display: flex; flex-direction: column; gap: 2px;
+  min-width: 0; max-width: 100%;
   background: var(--surface-high); border: 1px solid var(--outline-variant);
   border-radius: var(--r-md); padding: var(--g-xs); margin-top: calc(-1 * var(--g-sm));
 }
 .ip-row {
-  display: flex; align-items: center; gap: var(--g-md); width: 100%;
+  display: flex; align-items: center; gap: var(--g-md); width: 100%; min-width: 0;
   padding: 9px 12px; border-radius: var(--r-sm); cursor: pointer; text-align: left;
 }
 .ip-row:hover { background: var(--surface-highest); }
@@ -391,7 +392,6 @@ body.p-android .telemetry { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .ip-row .lbl { flex: 1; min-width: 0; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ip-row.on .lbl { color: var(--on-surface); font-weight: 600; }
 .ip-row .lbl.mono { font-family: var(--f-mono); font-size: 12.5px; }
-.ip-row .lbl small.ip-host { font-family: var(--f-body); font-size: 11px; color: var(--on-surface-variant); margin-left: 6px; }
 .ip-row.add .lbl { color: var(--on-surface-variant); }
 .radio.plus {
   display: flex; align-items: center; justify-content: center;
@@ -698,7 +698,7 @@ body.p-android .settings-section.android-only { flex-direction: column; }
   #home-ping { width: 36px; height: 36px; padding: 0; }
   #home-ping span { display: none; }
   #home-ping .symbol { font-size: 15px; }
-  .tile-grid { grid-template-columns: 1fr; gap: var(--g-sm); }
+  .tile-grid { grid-template-columns: minmax(0, 1fr); gap: var(--g-sm); }
   .tile { padding: var(--g-md); }
 
   .import-bar { flex-wrap: wrap; padding: var(--g-md); }

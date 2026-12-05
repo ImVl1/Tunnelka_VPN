@@ -437,10 +437,9 @@ function ipDropHtml(s) {
       else if (!v) { cls = "bad"; text = "нет ответа"; }
       else { cls = v < 200 ? "good" : v < 500 ? "mid" : "bad"; text = `${v} мс`; }
     }
-    const hostPart = o.host && o.ip ? ` <small class="ip-host">${esc(o.host)}</small>` : "";
     rows.push(`
-    <button type="button" class="ip-row ${s.pinned_ip === target ? "on" : ""}" data-ip-pick="${esc(s.id)}" data-ip="${esc(target)}" title="${esc(target)}">
-      <span class="radio"></span><span class="lbl mono">${esc(target)}${hostPart}</span>
+    <button type="button" class="ip-row ${s.pinned_ip === target ? "on" : ""}" data-ip-pick="${esc(s.id)}" data-ip="${esc(target)}" title="${esc(o.host || target)}">
+      <span class="radio"></span><span class="lbl mono">${esc(target)}</span>
       <span class="ping ${cls}" data-ipping="${esc(`${s.id}|${target}`)}">${esc(text)}</span>
     </button>`);
   }
