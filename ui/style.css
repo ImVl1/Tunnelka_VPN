@@ -726,3 +726,15 @@ body.p-android .settings-section.android-only { flex-direction: column; }
 @media (max-width: 700px) and (max-height: 520px) {
   .side { display: none; }
 }
+
+/* Компактный список выбранных приложений (чипы) */
+#apps { display: flex; flex-wrap: wrap; gap: 6px; align-content: flex-start; }
+.app-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%;
+  padding: 4px 6px 4px 10px; border: 1px solid var(--outline-variant); border-radius: 999px;
+  background: rgba(255,255,255,.03); font: 400 12.5px/1.2 var(--f-mono); }
+.app-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
+.app-chip-x { display: inline-grid; place-items: center; width: 18px; height: 18px;
+  border: 0; background: none; color: var(--on-surface-variant); border-radius: 50%; cursor: pointer; }
+.app-chip-x:hover { color: var(--error); background: rgba(255,180,171,.12); }
+.app-chip-x .symbol { font-size: 14px; }
+#app-filter { margin-bottom: 8px; }

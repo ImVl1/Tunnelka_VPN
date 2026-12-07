@@ -1262,20 +1262,22 @@ impl Engine {
             let mut ports = free_ports(2 + n_xray)?;
             let clash_port = ports.remove(0);
             let random_mixed = ports.remove(0);
-            let mixed_port = if android {
-                random_mixed
-            } else if mode == Mode::Proxy {
+            // Loopback-прокси открывается и в режиме TUN (sing-box добавит
+            // mixed-in): через него check_exit() определяет IP выхода. В include-
+            // режиме сам tunnelka.exe не входит в список приложений — без этого
+            // запрос ушёл бы мимо VPN и IP сервера не определился бы.
+            let mixed_port = if !android && mode == Mode::Proxy {
                 if st.settings.mixed_port != 0 {
                     st.settings.mixed_port
                 } else {
                     random_mixed
                 }
             } else {
-                0
+                random_mixed
             };
             let run = Runtime {
                 mixed_port,
-                mixed_auth: android,
+                mixed_auth: android || mode == Mode::Tun,
                 clash_port,
                 secret: random_token(),
                 socks_user: random_token()[..10].to_string(),
@@ -2138,26 +2140,34 @@ impl Engine {
     /// видно на главном экране. Если IP российский, а выбран зарубежный сервер,
     /// предупреждает.
     async fn check_exit(&self) {
-        let include_app = self.state.lock().unwrap().settings.split.app_mode == AppMode::Include;
-        let (gen, include_split) = {
+        let gen = self.rt.lock().unwrap().gen;
+        // Запрос идёт через локальный прокси работающего подключения (mixed-in),
+        // а не напрямую: в TUN-режиме без него запрос пошёл бы через туннель,
+        // и в режиме «только выбранные» процесс tunnelka.exe не входит в список
+        // приложений — route.final = direct, и IP выхода не определился бы.
+        let client = {
             let rt = self.rt.lock().unwrap();
-            (rt.gen, PLATFORM == Platform::Windows && rt.mode == Mode::Tun && include_app)
+            if rt.run.mixed_port != 0 {
+                let auth = if rt.run.mixed_auth {
+                    format!("{}:{}@", rt.run.socks_user, rt.run.socks_pass)
+                } else {
+                    String::new()
+                };
+                let url = format!("socks5://{auth}127.0.0.1:{}", rt.run.mixed_port);
+                reqwest::Proxy::all(&url).ok()
+                    .and_then(|p| {
+                        reqwest::Client::builder()
+                            .proxy(p)
+                            .timeout(Duration::from_secs(12))
+                            .user_agent("curl/8.9")
+                            .build()
+                            .ok()
+                    })
+                    .unwrap_or_else(|| self.http.clone())
+            } else {
+                self.http.clone()
+            }
         };
-        // В режиме «только выбранные программы» само приложение идёт напрямую.
-        if include_split {
-            return;
-        }
-        let mut b = reqwest::Client::builder()
-            .timeout(Duration::from_secs(8))
-            .user_agent("curl/8.9");
-        b = match self.live_proxy() {
-            Some(p) => match reqwest::Proxy::all(&p) {
-                Ok(px) => b.proxy(px),
-                Err(_) => return,
-            },
-            None => b.no_proxy(),
-        };
-        let Ok(client) = b.build() else { return };
         let mut found: Option<(String, String, String)> = None;
         if let Ok(r) = client.get("https://ipinfo.io/json").send().await {
             if let Ok(v) = r.json::<serde_json::Value>().await {

@@ -723,6 +723,12 @@ pub fn build(input: &BuildInput) -> Result<Built, String> {
             dns_rules.push(Value::Object(r));
         }
     }
+    // Системный резолвер Windows (Dnscache/svchost.exe) шлёт DNS сам — правила
+    // по имени приложения до него не доходят. Отправляем его DNS напрямую,
+    // чтобы исключённые приложения работали и при мёртвом сервере.
+    if !android && !include_mode {
+        dns_rules.push(json!({"process_name": ["svchost.exe"], "server": "dns-direct"}));
+    }
     dns_rules.extend(site_dns_rules);
     if !direct_m.is_empty(false) {
         let mut r = direct_m.fields(false);
@@ -1124,12 +1130,15 @@ mod tests {
                 assert!(pos > sniff_pos);
                 assert!(pos < priv_pos);
             }
-            assert_eq!(dns_rules[0]["domain_suffix"][0], "openai.com");
-            assert_eq!(dns_rules[0]["server"], format!("dns-app-{}", servers[1].id));
-            assert_eq!(dns_rules[1]["domain_suffix"][0], "ads.example.com");
-            assert_eq!(dns_rules[1]["action"], "reject");
-            assert_eq!(dns_rules[2]["domain_suffix"][0], "stale.example.com");
+            // Правило системного резолвера — первым, до индивидуальных правил.
+            assert_eq!(dns_rules[0]["process_name"][0], "svchost.exe");
+            assert_eq!(dns_rules[0]["server"], "dns-direct");
+            assert_eq!(dns_rules[1]["domain_suffix"][0], "openai.com");
+            assert_eq!(dns_rules[1]["server"], format!("dns-app-{}", servers[1].id));
+            assert_eq!(dns_rules[2]["domain_suffix"][0], "ads.example.com");
             assert_eq!(dns_rules[2]["action"], "reject");
+            assert_eq!(dns_rules[3]["domain_suffix"][0], "stale.example.com");
+            assert_eq!(dns_rules[3]["action"], "reject");
         }
     }
 

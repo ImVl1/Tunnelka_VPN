@@ -969,13 +969,17 @@ function renderSplit() {
     $("#apps").innerHTML = `<div class="rule-empty">Разделение по приложениям выключено — выберите режим выше.</div>`;
   } else {
     $("#apps-caption").textContent = t[splitDraft.app_mode];
-    const list = appList();
-    $("#apps").innerHTML = list.map((a, i) => `
-      <div class="rule-row">
-        <span class="rule-text"><b title="${esc(a)}">${esc(appLabels[a] ?? a)}</b>${appLabels[a] ? `<small class="mono">${esc(a)}</small>` : ""}</span>
-        <span class="rule-end"><button type="button" class="icon-btn ghost del" data-i="${i}" aria-label="Убрать"><i class="symbol">close</i></button></span>
-      </div>`).join("") || `<div class="rule-empty">Приложения не выбраны</div>`;
-    $$("#apps [data-i]").forEach((b) => (b.onclick = () => { appList().splice(+b.dataset.i, 1); splitChanged(); }));
+    const q = ($("#app-filter")?.value || "").trim().toLowerCase();
+    const items = appList()
+      .map((a) => ({ raw: a, label: appLabels[a] ?? a }))
+      .filter((x) => !q || x.label.toLowerCase().includes(q) || x.raw.toLowerCase().includes(q))
+      .sort((a, b) => a.label.localeCompare(b.label, "ru"));
+    $("#apps").innerHTML = items.map((x) => `
+  <span class="app-chip" title="${esc(x.raw)}">
+    <span class="app-chip-name">${esc(x.label)}</span>
+    <button type="button" class="app-chip-x" data-app="${esc(x.raw)}" aria-label="Убрать"><i class="symbol">close</i></button>
+  </span>`).join("") || `<div class="rule-empty">Приложения не выбраны</div>`;
+    $$("#apps [data-app]").forEach((b) => (b.onclick = () => { removeApp(b.dataset.app); splitChanged(); }));
   }
   $("#app-input").placeholder = t.placeholder;
   $("#app-pick span").textContent = t.pick;
@@ -985,6 +989,7 @@ function renderSplit() {
 
 $$("#app-mode button").forEach((b) => (b.onclick = () => { splitDraft.app_mode = b.dataset.appMode; splitChanged(); }));
 $("#ru-direct").onchange = (e) => { splitDraft.ru_direct = e.target.checked; splitChanged(); };
+$("#app-filter").oninput = renderSplit;
 
 function addApp(name) {
   name = name.trim();
