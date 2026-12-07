@@ -385,6 +385,9 @@ body.p-android .telemetry { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   display: flex; align-items: center; gap: var(--g-md); width: 100%; min-width: 0;
   padding: 9px 12px; border-radius: var(--r-sm); cursor: pointer; text-align: left;
 }
+.ip-row-wrap { display: flex; align-items: center; gap: 2px; width: 100%; min-width: 0; }
+.ip-row-wrap .ip-row { flex: 1; }
+.ip-row-wrap .ip-del { width: 28px; height: 28px; flex: none; }
 .ip-row:hover { background: var(--surface-highest); }
 .ip-row .radio { width: 15px; height: 15px; border-radius: 50%; border: 2px solid var(--on-surface-variant); flex: none; position: relative; }
 .ip-row.on .radio { border-color: var(--primary); }
@@ -477,6 +480,7 @@ body.p-android .telemetry { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .rule-text b.mono { font: 400 13px/18px var(--f-mono); }
 .rule-text small { font-size: 12px; line-height: 18px; color: var(--on-surface-variant); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rule-text small.mono { font: 400 11px/16px var(--f-mono); }
+.rule-text small.proxy { color: var(--tertiary); }
 .rule-text small.direct { color: var(--primary); }
 .rule-text small.blocked { color: var(--error); }
 .rule-end { display: flex; align-items: center; gap: var(--g-xs); flex: none; max-width: 55%; }

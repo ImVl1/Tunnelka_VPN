@@ -4,7 +4,9 @@ use std::path::Path;
 
 use serde_json::{json, Map, Value};
 
-use crate::model::{AppMode, CoreChoice, Mode, Platform, Runtime, Server, Settings, ROUTE_DIRECT};
+use crate::model::{
+    AppMode, CoreChoice, Mode, Platform, Runtime, Server, Settings, ROUTE_DIRECT, ROUTE_PROXY,
+};
 use crate::xray::{self, XrayEntry};
 
 pub const TAG_PROXY: &str = "proxy";
@@ -427,6 +429,19 @@ pub fn build(input: &BuildInput) -> Result<Built, String> {
             // Закреплённый IP: sing-box подключается к конкретному адресу,
             // server_name (SNI) остаётся доменным и проверка сертификата не ломается.
             if let Some(ip) = &s.pinned_ip {
+                let old_host = ob["server"].as_str().unwrap_or("").to_string();
+                if !old_host.is_empty() && old_host.parse::<std::net::IpAddr>().is_err() {
+                    if let Some(tls) = ob.get_mut("tls").and_then(|t| t.as_object_mut()) {
+                        let empty = tls
+                            .get("server_name")
+                            .and_then(|v| v.as_str())
+                            .map(|v| v.is_empty())
+                            .unwrap_or(true);
+                        if empty {
+                            tls.insert("server_name".into(), json!(old_host));
+                        }
+                    }
+                }
                 if ob.get("server").is_some() {
                     ob["server"] = json!(ip);
                 }
@@ -603,6 +618,12 @@ pub fn build(input: &BuildInput) -> Result<Built, String> {
             app_dns_rules.push(Value::Object(dns_match));
             fields.insert("outbound".into(), json!(TAG_DIRECT));
             pinned_rules.push(Value::Object(fields));
+        } else if rule.server.as_deref() == Some(ROUTE_PROXY) {
+            let mut dns_match = fields.clone();
+            dns_match.insert("server".into(), json!("dns-remote"));
+            app_dns_rules.push(Value::Object(dns_match));
+            fields.insert("outbound".into(), json!(TAG_PROXY));
+            pinned_rules.push(Value::Object(fields));
         } else if let Some(id) = rule.server.as_ref().filter(|id| tags.contains(id)) {
             let dns_tag = format!("dns-app-{id}");
             if !app_dns_servers.iter().any(|s: &Value| s["tag"] == dns_tag) {
@@ -635,6 +656,15 @@ pub fn build(input: &BuildInput) -> Result<Built, String> {
             }
             let mut fields = m.fields(true);
             fields.insert("outbound".into(), json!(TAG_DIRECT));
+            site_route_rules.push(Value::Object(fields));
+        } else if rule.server.as_deref() == Some(ROUTE_PROXY) {
+            if !m.is_empty(false) {
+                let mut dns_match = m.fields(false);
+                dns_match.insert("server".into(), json!("dns-remote"));
+                site_dns_rules.push(Value::Object(dns_match));
+            }
+            let mut fields = m.fields(true);
+            fields.insert("outbound".into(), json!(TAG_PROXY));
             site_route_rules.push(Value::Object(fields));
         } else if let Some(id) = rule.server.as_ref().filter(|id| tags.contains(id)) {
             if !m.is_empty(false) {
@@ -1021,14 +1051,43 @@ mod tests {
     fn pinned_ip_replaces_server_but_keeps_sni() {
         let mut servers = servers();
         servers[0].pinned_ip = Some("93.184.216.34".into());
+        // Даже если в JSON-outbound изначально не было server_name, исходный домен сохраняется в SNI.
+        if let Some(tls) = servers[1].outbound.as_mut().and_then(|o| o.get_mut("tls")).and_then(|t| t.as_object_mut()) {
+            tls.remove("server_name");
+        }
+        let orig_host = servers[1].address.clone();
+        servers[1].pinned_ip = Some("198.51.100.7".into());
         let st = Settings::default();
         let runtime = rt();
         let cfg = build(&input(&st, &servers, &servers[0].id, &runtime)).unwrap().singbox;
-        let ob = cfg["outbounds"].as_array().unwrap()
+        let ob0 = cfg["outbounds"].as_array().unwrap()
             .iter().find(|o| o["tag"] == servers[0].id).unwrap();
-        assert_eq!(ob["server"], "93.184.216.34");
-        // SNI остаётся доменным — проверка сертификата не ломается.
-        assert_eq!(ob["tls"]["server_name"], "x.com");
+        assert_eq!(ob0["server"], "93.184.216.34");
+        assert_eq!(ob0["tls"]["server_name"], "x.com");
+        let ob1 = cfg["outbounds"].as_array().unwrap()
+            .iter().find(|o| o["tag"] == servers[1].id).unwrap();
+        assert_eq!(ob1["server"], "198.51.100.7");
+        assert_eq!(ob1["tls"]["server_name"], orig_host);
+    }
+
+    #[test]
+    fn route_proxy_and_legacy_domain_migration() {
+        let servers = servers();
+        let mut st = Settings::default();
+        st.split.direct_domains = vec!["gosuslugi.ru".into()];
+        st.split.proxy_domains = vec!["youtube.com".into()];
+        st.split.normalize();
+        assert!(st.split.direct_domains.is_empty());
+        assert!(st.split.proxy_domains.is_empty());
+        assert_eq!(st.split.site_routes.len(), 2);
+        assert_eq!(st.split.site_routes[0].server.as_deref(), Some(ROUTE_DIRECT));
+        assert_eq!(st.split.site_routes[1].server.as_deref(), Some(ROUTE_PROXY));
+
+        let runtime = rt();
+        let cfg = build(&input(&st, &servers, &servers[0].id, &runtime)).unwrap().singbox;
+        let rules = cfg["route"]["rules"].as_array().unwrap();
+        assert!(rules.iter().any(|r| r["domain_suffix"][0] == "gosuslugi.ru" && r["outbound"] == TAG_DIRECT));
+        assert!(rules.iter().any(|r| r["domain_suffix"][0] == "youtube.com" && r["outbound"] == TAG_PROXY));
     }
 
     #[test]

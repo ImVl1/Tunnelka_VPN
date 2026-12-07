@@ -164,8 +164,11 @@ pub enum CoreChoice {
     Xray,
 }
 
-/// Специальное значение `AppRoute::server` для обхода VPN напрямую.
+/// Специальное значение `AppRoute::server` / `SiteRoute::server` для обхода VPN напрямую.
 pub const ROUTE_DIRECT: &str = "direct";
+/// Специальное значение `AppRoute::server` / `SiteRoute::server` для маршрутизации
+/// через активное подключение VPN (любой выбранный сервер или автовыбор).
+pub const ROUTE_PROXY: &str = "__proxy";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AppRoute {
@@ -243,6 +246,20 @@ impl SplitTunnel {
             rule.site = rule.site.trim().to_string();
             !rule.site.is_empty() && seen_sites.insert(rule.site.to_lowercase())
         });
+        // Переносим старые списки доменов (direct_domains / proxy_domains) в
+        // единый список правил site_routes, чтобы они были видны и редактируемы в UI.
+        for site in std::mem::take(&mut self.direct_domains) {
+            let site = site.trim().to_string();
+            if !site.is_empty() && seen_sites.insert(site.to_lowercase()) {
+                self.site_routes.push(SiteRoute { site, server: Some(ROUTE_DIRECT.into()) });
+            }
+        }
+        for site in std::mem::take(&mut self.proxy_domains) {
+            let site = site.trim().to_string();
+            if !site.is_empty() && seen_sites.insert(site.to_lowercase()) {
+                self.site_routes.push(SiteRoute { site, server: Some(ROUTE_PROXY.into()) });
+            }
+        }
         if !self.apps.is_empty() {
             let old = std::mem::take(&mut self.apps);
             let target = match self.app_mode {

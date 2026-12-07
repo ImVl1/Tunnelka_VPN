@@ -120,6 +120,9 @@ pub struct ServerIp {
     pub host: String,
     /// Разрешённый или добавленный пользователем IP (пусто, если домен не разрешился).
     pub ip: String,
+    /// Исходная строка из `extra_addresses`, если этот адрес добавил пользователь.
+    #[serde(default)]
+    pub custom: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -426,28 +429,26 @@ impl Engine {
     // Подписки
     // -----------------------------------------------------------------------
 
-    /// Скачивает подписку и пробует найти другие адреса каждого сервера
-    /// (см. `enrich_alternatives`).
-    async fn fetch(&self, url: &str, seed: &str, sub_id: Option<&str>) -> Result<Fetched, String> {
-        let mut f = self.fetch_inner(url, seed, sub_id).await?;
-        self.enrich_alternatives(url, &mut f).await;
-        Ok(f)
-    }
-
     /// Скачивает подписку: напрямую (с запасным DNS-over-HTTPS), а если сайт
     /// подписки заблокирован — через VPN: работающее подключение или временно
-    /// запущенное ядро с уже известными серверами.
-    async fn fetch_inner(&self, url: &str, seed: &str, sub_id: Option<&str>) -> Result<Fetched, String> {
+    /// запущенное ядро с уже известными серверами. Заодно пробует найти другие
+    /// адреса каждого сервера по тому же каналу (см. `enrich_alternatives`).
+    async fn fetch(&self, url: &str, seed: &str, sub_id: Option<&str>) -> Result<Fetched, String> {
         let ua = self.state.lock().unwrap().settings.user_agent.clone();
         let first = match subscription::fetch(url, &ua, seed, None).await {
-            Ok(f) => return Ok(f),
+            Ok(mut f) => {
+                self.enrich_alternatives(url, &mut f, None).await;
+                return Ok(f);
+            }
             Err(e) => e,
         };
         if let Some(proxy) = self.live_proxy() {
             self.log("[app] подписка напрямую недоступна, загружаю через подключение");
-            return subscription::fetch(url, &ua, seed, Some(&proxy))
+            let mut f = subscription::fetch(url, &ua, seed, Some(&proxy))
                 .await
-                .map_err(|e| format!("{first}; через VPN: {e}"));
+                .map_err(|e| format!("{first}; через VPN: {e}"))?;
+            self.enrich_alternatives(url, &mut f, Some(&proxy)).await;
+            return Ok(f);
         }
         let servers = self.servers_for_temp(sub_id);
         if servers.is_empty() {
@@ -461,16 +462,26 @@ impl Engine {
             Err(e) => return Err(format!("{first}; через VPN: {e}")),
         };
         let res = self.fetch_via_temp(&tc, &servers, url, &ua, seed).await;
+        let mut f = match res {
+            Ok(f) => f,
+            Err(e) => {
+                drop(tc);
+                return Err(format!("{first}; через VPN: {e}"));
+            }
+        };
+        if let Some(proxy) = tc.proxy.as_deref() {
+            self.enrich_alternatives(url, &mut f, Some(proxy)).await;
+        }
         drop(tc);
-        res.map_err(|e| format!("{first}; через VPN: {e}"))
+        Ok(f)
     }
 
     /// Best-effort: тот же адрес подписки с User-Agent клиента Xray часто отдаёт
     /// полный конфиг провайдера — массив конфигов, по одному на группу серверов,
     /// с всеми эндпоинтами каждой машины. Из него находим другие адреса каждого
     /// сервера. Не удалось — молча пропускаем.
-    async fn enrich_alternatives(&self, url: &str, f: &mut Fetched) {
-        let body = match subscription::fetch_text(url, "v2rayNG/1.8.7").await {
+    async fn enrich_alternatives(&self, url: &str, f: &mut Fetched, via_proxy: Option<&str>) {
+        let body = match subscription::fetch_text(url, "v2rayNG/1.8.7", via_proxy).await {
             Ok(b) => b,
             Err(_) => return,
         };
@@ -928,10 +939,8 @@ impl Engine {
         if !(sb_dead || xr_dead) {
             return;
         }
-        for c in [rt.child.take(), rt.xray.take()].into_iter().flatten() {
-            let mut c = c;
-            let _ = c.kill();
-            let _ = c.wait();
+        for mut c in [rt.child.take(), rt.xray.take()].into_iter().flatten() {
+            crate::procs::stop_child(&mut c, Duration::from_secs(3));
         }
         rt.active_sub = None;
         rt.gen += 1;
@@ -1173,8 +1182,9 @@ impl Engine {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
+            cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
         }
         let name = exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let mut child = cmd
@@ -1448,6 +1458,7 @@ impl Engine {
                 .unwrap()
                 .last_error
                 .clone()
+                .or_else(|| self.last_error_line())
                 .unwrap_or_else(|| "ядро не ответило за 10 секунд".into());
             let hint = if mode == Mode::Tun && err.to_lowercase().contains("access is denied") {
                 " — для режима TUN запустите приложение от имени администратора"
@@ -2215,31 +2226,37 @@ impl Engine {
 
     /// Останавливает ядра, VPN и системный прокси. Kill switch не трогает.
     fn stop_process(&self) {
-        let mut rt = self.rt.lock().unwrap();
-        if PLATFORM == Platform::Android {
-            if rt.vpn_on || tauri_plugin_tunnelka_vpn::state().active() {
-                let _ = tauri_plugin_tunnelka_vpn::stop();
+        let (children, was_tun) = {
+            let mut rt = self.rt.lock().unwrap();
+            if PLATFORM == Platform::Android {
+                if rt.vpn_on || tauri_plugin_tunnelka_vpn::state().active() {
+                    let _ = tauri_plugin_tunnelka_vpn::stop();
+                }
+                rt.vpn_on = false;
+                rt.paused = false;
             }
-            rt.vpn_on = false;
-            rt.paused = false;
+            let was_tun = rt.child.is_some() && rt.mode == Mode::Tun;
+            let children = [rt.child.take(), rt.xray.take()];
+            if rt.sysproxy_on {
+                let _ = sysproxy::unset();
+                rt.sysproxy_on = false;
+            }
+            rt.active_sub = None;
+            rt.started_at = 0;
+            rt.checking = false;
+            rt.exit = None;
+            rt.gen += 1;
+            if PLATFORM != Platform::Android {
+                let _ = std::fs::remove_file(&self.paths.config);
+                let _ = std::fs::remove_file(&self.paths.xray_config);
+            }
+            (children, was_tun)
+        };
+        for mut c in children.into_iter().flatten() {
+            crate::procs::stop_child(&mut c, Duration::from_secs(3));
         }
-        for c in [rt.child.take(), rt.xray.take()].into_iter().flatten() {
-            let mut c = c;
-            let _ = c.kill();
-            let _ = c.wait();
-        }
-        if rt.sysproxy_on {
-            let _ = sysproxy::unset();
-            rt.sysproxy_on = false;
-        }
-        rt.active_sub = None;
-        rt.started_at = 0;
-        rt.checking = false;
-        rt.exit = None;
-        rt.gen += 1;
-        if PLATFORM != Platform::Android {
-            let _ = std::fs::remove_file(&self.paths.config);
-            let _ = std::fs::remove_file(&self.paths.xray_config);
+        if PLATFORM == Platform::Windows && was_tun {
+            crate::netbind::wait_tun_gone(Duration::from_secs(2));
         }
     }
 
@@ -2353,7 +2370,7 @@ impl Engine {
     }
 
     /// Адреса сервера для списка выбора IP: основной адрес (с разрешённым
-    /// доменом) и дополнительные, добавленные пользователем.
+    /// доменом), найденные провайдерские и добавленные пользователем.
     pub async fn server_ips(&self, id: &str) -> Vec<ServerIp> {
         let found = {
             let st = self.state.lock().unwrap();
@@ -2366,7 +2383,7 @@ impl Engine {
         let Some((address, port, extra, auto)) = found else { return vec![]; };
         let mut out: Vec<ServerIp> = vec![];
         if address.parse::<std::net::IpAddr>().is_ok() {
-            out.push(ServerIp { host: String::new(), ip: address.clone() });
+            out.push(ServerIp { host: String::new(), ip: address.clone(), custom: None });
         } else {
             // Домен может отдавать несколько A-записей — показываем все.
             let host = address.clone();
@@ -2386,20 +2403,24 @@ impl Engine {
             .unwrap_or_default();
             if ips.is_empty() {
                 // Домен не разрешился — всё равно показываем его в списке.
-                out.push(ServerIp { host: address.clone(), ip: String::new() });
+                out.push(ServerIp { host: address.clone(), ip: String::new(), custom: None });
             } else {
                 for ip in ips {
-                    out.push(ServerIp { host: address.clone(), ip });
+                    out.push(ServerIp { host: address.clone(), ip, custom: None });
                 }
             }
         }
-        for e in extra.iter().chain(auto.iter()) {
-            let e = e.trim();
-            if e.is_empty() || e == address.as_str() || out.iter().any(|o| o.ip == e) {
+        let entries = extra
+            .iter()
+            .map(|e| (e.as_str(), Some(e.clone())))
+            .chain(auto.iter().map(|e| (e.as_str(), None)));
+        for (raw, custom) in entries {
+            let e = raw.trim();
+            if e.is_empty() || e == address.as_str() || out.iter().any(|o| o.ip == e || (!o.host.is_empty() && o.host == e && o.ip.is_empty())) {
                 continue;
             }
             if e.parse::<std::net::IpAddr>().is_ok() {
-                out.push(ServerIp { host: String::new(), ip: e.to_string() });
+                out.push(ServerIp { host: String::new(), ip: e.to_string(), custom });
                 continue;
             }
             // Дополнительный адрес — домен: разрешаем его, чтобы в списке были IP.
@@ -2419,11 +2440,11 @@ impl Engine {
             .unwrap_or_default();
             if ips.is_empty() {
                 // Не разрешился — показываем домен как есть.
-                out.push(ServerIp { host: e.to_string(), ip: String::new() });
+                out.push(ServerIp { host: e.to_string(), ip: String::new(), custom });
             } else {
                 for ip in ips {
                     if !out.iter().any(|o| o.ip == ip) {
-                        out.push(ServerIp { host: e.to_string(), ip });
+                        out.push(ServerIp { host: e.to_string(), ip, custom: custom.clone() });
                     }
                 }
             }
@@ -2432,16 +2453,25 @@ impl Engine {
     }
 
     /// Добавить свой адрес (IP или хост) к серверу — например, из панели
-    /// провайдера. Пустая строка — удалить все добавленные адреса.
+    /// провайдера. Пустая строка — удалить все добавленные адреса; префикс `-`
+    /// (`-1.2.3.4`) — удалить конкретный добавленный адрес.
     pub async fn add_server_address(
         self: &Arc<Self>,
         id: &str,
         address: String,
     ) -> Result<Status, String> {
-        let address = address.trim().to_string();
-        if !address.is_empty() && !valid_host_or_ip(&address) {
-            return Err("некорректный адрес — ожидается IP или домен".into());
-        }
+        let raw = address.trim();
+        let (removing, cleaned) = if let Some(rest) = raw.strip_prefix('-') {
+            (true, normalize_host_or_ip(rest).unwrap_or_else(|| rest.trim().to_string()))
+        } else if raw.is_empty() {
+            (true, String::new())
+        } else {
+            let Some(c) = normalize_host_or_ip(raw) else {
+                return Err("некорректный адрес — ожидается IP или домен (без порта)".into());
+            };
+            (false, c)
+        };
+        let mut need_restart = false;
         {
             let mut st = self.state.lock().unwrap();
             let sub = st
@@ -2450,31 +2480,60 @@ impl Engine {
                 .find(|s| s.servers.iter().any(|x| x.id == id))
                 .ok_or("сервер не найден")?;
             let srv = sub.servers.iter_mut().find(|x| x.id == id).unwrap();
-            if address.is_empty() {
-                srv.extra_addresses.clear();
-            } else if !srv.extra_addresses.contains(&address) {
-                srv.extra_addresses.push(address);
+            if removing {
+                if cleaned.is_empty() {
+                    if srv
+                        .pinned_ip
+                        .as_ref()
+                        .map(|p| srv.extra_addresses.iter().any(|e| e.eq_ignore_ascii_case(p)))
+                        .unwrap_or(false)
+                    {
+                        srv.pinned_ip = None;
+                        need_restart = true;
+                    }
+                    srv.extra_addresses.clear();
+                } else {
+                    srv.extra_addresses.retain(|e| !e.eq_ignore_ascii_case(&cleaned));
+                    if srv.pinned_ip.as_ref().map(|p| p.eq_ignore_ascii_case(&cleaned)).unwrap_or(false) {
+                        srv.pinned_ip = None;
+                        need_restart = true;
+                    }
+                }
+            } else if !srv.extra_addresses.iter().any(|e| e.eq_ignore_ascii_case(&cleaned)) {
+                srv.extra_addresses.push(cleaned);
             }
         }
         self.save();
-        let _ = self.restart_if_running().await;
+        if need_restart {
+            let _ = self.restart_if_running().await;
+        }
         Ok(self.status())
     }
 
     /// TCP-пинг конкретного адреса (0 — нет ответа). Для списка IP сервера.
+    /// На Windows в режиме TUN подключается в обход виртуального адаптера.
     pub async fn ping_ip(&self, host: String, port: u16) -> i64 {
-        tcp_ping(&host, port).await.unwrap_or(0)
+        let bypass_tun = PLATFORM == Platform::Windows && {
+            let rt = self.rt.lock().unwrap();
+            Self::live(&rt) && !rt.paused && rt.mode == Mode::Tun
+        };
+        if bypass_tun {
+            tcp_rtt(&host, port, true).await.unwrap_or(0)
+        } else {
+            tcp_ping(&host, port).await.unwrap_or(0)
+        }
     }
 
     /// Закрепить или снять закрепление IP у сервера. Если VPN запущен —
     /// перезапуск с новым конфигом, чтобы адрес применился сразу.
     pub async fn pin_server_ip(self: &Arc<Self>, id: &str, ip: Option<String>) -> Result<Status, String> {
-        let ip = ip.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-        if let Some(s) = &ip {
-            if !valid_host_or_ip(s) {
-                return Err("некорректный адрес — ожидается IP или домен".into());
-            }
-        }
+        let ip = match ip.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            Some(raw) => Some(
+                normalize_host_or_ip(&raw)
+                    .ok_or("некорректный адрес — ожидается IP или домен (без порта)")?,
+            ),
+            None => None,
+        };
         {
             let mut st = self.state.lock().unwrap();
             let sub = st
@@ -2651,7 +2710,12 @@ impl Engine {
                 Err(e) => {
                     self.log(format!("[app] проверка через ядро не удалась ({e}), TCP-пинг"));
                     let tasks = rest.clone().into_iter().map(|s| async move {
-                        let ms = if s.is_udp() { -1 } else { tcp_ping(&s.address, s.port).await.unwrap_or(0) };
+                        let ms = if s.is_udp() {
+                        -1
+                    } else {
+                        let host = s.pinned_ip.as_deref().unwrap_or(&s.address);
+                        tcp_ping(host, s.port).await.unwrap_or(0)
+                    };
                         (s.id.clone(), ms)
                     });
                     join_all(tasks).await.into_iter().collect()
@@ -3102,6 +3166,9 @@ pub fn find_selection<'a>(subs: &'a [Subscription], sel: &str) -> Option<Picked<
 
 /// Адрес, порт и протокол сервера; для сервера с автовыбором — выбранной части.
 fn endpoint_of(s: &Server, best: Option<&str>) -> (String, u16, String) {
+    if let Some(ip) = &s.pinned_ip {
+        return (ip.clone(), s.port, s.protocol.clone());
+    }
     let part = best
         .and_then(|t| t.rsplit_once('~'))
         .and_then(|(_, i)| i.parse::<usize>().ok())
@@ -3170,8 +3237,7 @@ struct Probe {
 impl Drop for Probe {
     fn drop(&mut self) {
         for c in self.children.iter_mut() {
-            let _ = c.kill();
-            let _ = c.wait();
+            crate::procs::stop_child(c, Duration::from_millis(800));
         }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
@@ -3211,14 +3277,45 @@ async fn tcp_rtt(host: &str, port: u16, bypass_tun: bool) -> Option<i64> {
         .flatten()
 }
 
-/// Простой домен или IP без пробелов и мусора.
-fn valid_host_or_ip(s: &str) -> bool {
-    if s.parse::<std::net::IpAddr>().is_ok() {
-        return true;
+/// Очищает и проверяет IP или домен (отрезает `scheme://`, `[...]` у IPv6 и случайный `:port`).
+fn normalize_host_or_ip(raw: &str) -> Option<String> {
+    let mut s = raw.trim();
+    if let Some((_, rest)) = s.split_once("://") {
+        s = rest.split(['/', '?', '#']).next().unwrap_or("");
     }
-    !s.is_empty()
+    if let Some(v6) = s.strip_prefix('[') {
+        let (inside, tail) = v6.split_once(']')?;
+        if !tail.is_empty() && tail.strip_prefix(':').and_then(|p| p.parse::<u16>().ok()).is_none() {
+            return None;
+        }
+        return inside.parse::<std::net::IpAddr>().ok().map(|ip| ip.to_string());
+    }
+    if let Ok(ip) = s.parse::<std::net::IpAddr>() {
+        return Some(ip.to_string());
+    }
+    // Если вставили `host:443` или `1.2.3.4:443` (одно двоеточие + порт) — берём хост.
+    if let Some((h, p)) = s.rsplit_once(':') {
+        if !h.contains(':') && p.parse::<u16>().is_ok() {
+            s = h;
+            if let Ok(ip) = s.parse::<std::net::IpAddr>() {
+                return Some(ip.to_string());
+            }
+        } else {
+            return None;
+        }
+    }
+    let s = s.trim_matches('.');
+    let valid = !s.is_empty()
         && s.len() <= 253
-        && s.chars().all(|c| c.is_ascii_alphanumeric() || ".-:".contains(c))
+        && s.split('.').all(|lbl| {
+            !lbl.is_empty()
+                && lbl.len() <= 63
+                && !lbl.starts_with('-')
+                && !lbl.ends_with('-')
+                && lbl.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        })
+        && s.chars().any(|c| c.is_ascii_alphabetic());
+    valid.then(|| s.to_ascii_lowercase())
 }
 
 async fn tcp_ping(host: &str, port: u16) -> Option<i64> {
@@ -3352,5 +3449,18 @@ mod health_tests {
         st.subscriptions.pop();
         repair_selection(&mut st);
         assert_eq!(st.selected, Some(st.subscriptions[0].servers[0].id.clone()));
+    }
+
+    #[test]
+    fn normalize_host_or_ip_strips_ports_and_rejects_garbage() {
+        assert_eq!(normalize_host_or_ip("185.220.101.44"), Some("185.220.101.44".into()));
+        assert_eq!(normalize_host_or_ip("185.220.101.44:8443"), Some("185.220.101.44".into()));
+        assert_eq!(normalize_host_or_ip("NL-01.Example.com:443"), Some("nl-01.example.com".into()));
+        assert_eq!(normalize_host_or_ip("[2001:db8::1]:443"), Some("2001:db8::1".into()));
+        assert_eq!(normalize_host_or_ip("2001:db8::1"), Some("2001:db8::1".into()));
+        assert_eq!(normalize_host_or_ip("https://edge.example.com/path"), Some("edge.example.com".into()));
+        assert_eq!(normalize_host_or_ip("bad:host:name"), None);
+        assert_eq!(normalize_host_or_ip("999.1.1.1"), None);
+        assert_eq!(normalize_host_or_ip("-bad.com"), None);
     }
 }

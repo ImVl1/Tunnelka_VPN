@@ -67,6 +67,68 @@ pub fn list() -> Result<Vec<AppEntry>, String> {
     Ok(map.into_values().collect())
 }
 
+/// Мягко останавливает дочерний процесс ядра (чтобы sing-box успел закрыть
+/// виртуальный адаптер Wintun через `WintunCloseAdapter`), а если не вышел за
+/// `timeout` — завершает принудительно.
+pub fn stop_child(child: &mut std::process::Child, timeout: std::time::Duration) {
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        if send_ctrl_break(child.id()) {
+            let deadline = std::time::Instant::now() + timeout;
+            while std::time::Instant::now() < deadline {
+                if matches!(child.try_wait(), Ok(Some(_))) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
+        let _ = timeout;
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Отправляет `CTRL_BREAK_EVENT` консольному процессу, запущенному с
+/// `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`.
+#[cfg(windows)]
+fn send_ctrl_break(pid: u32) -> bool {
+    use std::sync::Mutex;
+    use windows_sys::Win32::System::Console::{
+        AttachConsole, FreeConsole, GenerateConsoleCtrlEvent, GetConsoleWindow,
+        SetConsoleCtrlHandler, ATTACH_PARENT_PROCESS, CTRL_BREAK_EVENT,
+    };
+
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    unsafe extern "system" fn ignore_ctrl(_: u32) -> i32 {
+        1
+    }
+    unsafe {
+        let had_console = !GetConsoleWindow().is_null();
+        if had_console {
+            let _ = FreeConsole();
+        }
+        let attached = AttachConsole(pid) != 0;
+        let mut sent = false;
+        if attached {
+            let _ = SetConsoleCtrlHandler(Some(ignore_ctrl), 1);
+            sent = GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid) != 0;
+            let _ = FreeConsole();
+            let _ = SetConsoleCtrlHandler(Some(ignore_ctrl), 0);
+        }
+        if had_console {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+        sent
+    }
+}
+
 /// Завершает ядро, оставшееся от прошлого запуска (например, после сбоя).
 pub fn kill_orphans(exe: &Path) {
     let Ok(target) = exe.canonicalize() else {

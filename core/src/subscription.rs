@@ -294,10 +294,25 @@ pub async fn fetch(
 }
 
 /// Скачивает ответ как текст (без разбора подписки). Для вспомогательных
-/// запросов вроде «полный конфиг провайдера».
-pub async fn fetch_text(url: &str, user_agent: &str) -> Result<String, String> {
+/// запросов вроде «полный конфиг провайдера». Поддерживает прокси и DoH-обход.
+pub async fn fetch_text(url: &str, user_agent: &str, via_proxy: Option<&str>) -> Result<String, String> {
     const MAX: usize = 8 * 1024 * 1024;
-    let resp = send(url, user_agent, None, None).await?;
+    let resp = match send(url, user_agent, via_proxy, None).await {
+        Ok(r) => r,
+        Err(first) if via_proxy.is_none() => {
+            let mut got = None;
+            if let Some((host, port)) = host_port(url) {
+                for ip in doh_resolve(&host).await.into_iter().take(3) {
+                    if let Ok(r) = send(url, user_agent, None, Some((&host, std::net::SocketAddr::new(ip, port)))).await {
+                        got = Some(r);
+                        break;
+                    }
+                }
+            }
+            got.ok_or(first)?
+        }
+        Err(e) => return Err(e),
+    };
     if !resp.status().is_success() {
         return Err(format!("сервер ответил {}", resp.status()));
     }
@@ -346,7 +361,7 @@ pub fn alternatives_from_configs(v: &Value) -> HashMap<String, Vec<String>> {
         Value::Array(a) if a.len() >= 2 => a.iter().collect(),
         _ => return HashMap::new(), // один конфиг — не с чем сопоставлять
     };
-    let mut eps: Vec<Vec<String>> = configs.iter().map(|c| config_endpoints(c)).filter(|e| !e.is_empty()).collect();
+    let eps: Vec<Vec<String>> = configs.iter().map(|c| config_endpoints(c)).filter(|e| !e.is_empty()).collect();
     if eps.len() < 2 {
         return HashMap::new();
     }

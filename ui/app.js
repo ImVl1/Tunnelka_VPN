@@ -104,6 +104,7 @@ function show(v) {
   $$(".view").forEach((s) => s.classList.toggle("active", s.id === `view-${v}`));
   if (v === "logs") loadLogs();
   render();
+  if (v === "home" || v === "servers") refreshServerIps();
 }
 $$("nav button").forEach((b) => (b.onclick = () => show(b.dataset.view)));
 $("#home-scan").onclick = () => { show("servers"); $("#scan-btn").click(); };
@@ -128,6 +129,8 @@ $("#home-ru").onchange = e => {
 $("#home-ping").onclick = () => runPing(activeSub);
 // Выбор сервера — делегирование для всех списков серверов.
 async function pickServer(id) {
+  liveLatency = null;
+  delayTick = 0;
   status = await call("select_server", { id });
   await reload();
 }
@@ -138,6 +141,8 @@ for (const sel of ["#home-server-list", "#server-list", "#auto-all"]) {
     // Стрелка IP и строки списка IP не выбирают сервер.
     const tog = e.target.closest("[data-ip-toggle]");
     if (tog) { toggleIpMenu(tog.dataset.ipToggle); return; }
+    const rmIp = e.target.closest("[data-ip-rm]");
+    if (rmIp) { await removeAddedAddress(rmIp.dataset.ipRm, rmIp.dataset.custom); return; }
     const row = e.target.closest("[data-ip-pick]");
     if (row) { await pickServerIp(row.dataset.ipPick, row.dataset.ip || null); return; }
     const addBtn = e.target.closest("[data-ip-add]");
@@ -151,7 +156,7 @@ for (const sel of ["#home-server-list", "#server-list", "#auto-all"]) {
   box.addEventListener("keydown", (e) => {
     if (e.key !== "Enter" && e.key !== " ") return;
     const tile = e.target.closest("[data-server]");
-    if (!tile || e.target.closest("[data-del], [data-ip-toggle], [data-ip-pick]")) return;
+    if (!tile || e.target.closest("[data-del], [data-ip-toggle], [data-ip-pick], [data-ip-rm]")) return;
     e.preventDefault();
     tile.click();
   });
@@ -162,6 +167,9 @@ for (const sel of ["#home-server-list", "#server-list", "#auto-all"]) {
 // ---------------------------------------------------------------------------
 
 let lastUptime = null;
+let liveLatency = null;
+let delayTick = 0;
+let delayProbing = false;
 
 function renderHome() {
   const on = !!status?.running;
@@ -228,7 +236,11 @@ function renderHome() {
   if (pingBtn) pingBtn.disabled = pingRunning || !subGroup?.servers.length;
   // телеметрия: задержка выбранного сервера, скорость и трафик
   const lat = $("#latency");
-  const lp = data?.selected && data.selected in pings ? pingHtml(data.selected) : null;
+  const lp = data?.selected && data.selected in pings
+    ? pingHtml(data.selected)
+    : (on && !paused && liveLatency > 0
+      ? { cls: liveLatency < 200 ? "good" : liveLatency < 500 ? "mid" : "bad", text: `${liveLatency} мс` }
+      : null);
   lat.textContent = lp?.text || "—";
   lat.className = `mono big-num ${lp?.cls ?? ""}`.trim();
   if (!on || paused) $("#down").textContent = $("#up").textContent = $("#throughput").textContent = "—";
@@ -269,6 +281,13 @@ async function poll() {
     status = await invoke("status");
     if (status.running && !status.paused) {
       lastUptime = duration(Math.max(0, Math.floor(Date.now() / 1000) - status.started_at));
+      if (!status.busy && !status.checking && !delayProbing && (liveLatency === null || ++delayTick % 15 === 0)) {
+        delayProbing = true;
+        invoke("current_delay")
+          .then((ms) => { if (ms > 0) { liveLatency = ms; if (view === "home") renderHome(); } })
+          .catch(() => {})
+          .finally(() => { delayProbing = false; });
+      }
       const tr = await invoke("traffic");
       if (tr) {
         const t = performance.now();
@@ -289,6 +308,8 @@ async function poll() {
     } else {
       lastTraffic = null;
       lastUptime = null;
+      liveLatency = null;
+      delayTick = 0;
     }
     if (view === "home") renderHome(); else renderSideOnly();
     if (view === "settings" && isAndroid() && ++batteryTick % 5 === 0) renderBattery();
@@ -306,6 +327,12 @@ function renderSideOnly() {
   $("#side-note").textContent = status?.paused ? "Пауза"
     : on ? `Подключено · ${status.selected_name ?? ""}`
     : status?.busy ? "Подключение…" : "Не подключено";
+  const count = data?.subscriptions?.length ?? 0;
+  const badge = $("#sub-count");
+  if (badge) {
+    badge.hidden = !count;
+    badge.textContent = String(count);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -325,18 +352,18 @@ function pingHtml(id) {
 function serverTileHtml(s, group) {
   const ok = !!(s.outbound || s.xray);
   const sel = data.selected === s.id;
-  const multi = serverIpsFor(s).length > 0;
+  const connected = !!status?.running && !status?.paused;
   return `
     <div class="tile ${sel ? "sel" : ""} ${ok ? "" : "disabled"}" data-server="${esc(s.id)}" role="button" tabindex="${ok ? "0" : "-1"}" ${ok ? "" : `title="${esc(s.error ?? "")}"`}>
       <span class="tile-body">
-        <span class="tile-name"><b>${esc(s.name)}</b>${ok && sel ? '<i class="dot"></i>' : ""}</span>
+        <span class="tile-name"><b>${esc(s.name)}</b>${ok && sel && connected ? '<i class="dot"></i>' : ""}</span>
         ${ok
           ? `<small>${esc([s.protocol, s.transport].filter(Boolean).join(" · "))}${s.pinned_ip ? ` <b class="xr" title="Закреплённый IP">${esc(s.pinned_ip)}</b>` : ""}${s.xray && !s.outbound ? ' <b class="xr" title="Работает через ядро Xray">Xray</b>' : ""}</small>`
           : `<small class="err">${esc(s.error ?? "Сервер недоступен")}</small>`}
       </span>
       <span class="tile-end">
         ${ok ? pingCell(s) : ""}
-        ${ok && multi ? `<button type="button" class="icon-btn ghost ip-toggle ${openIpMenu === s.id ? "open" : ""}" data-ip-toggle="${esc(s.id)}" title="Выбрать IP-адрес" aria-label="Выбрать IP-адрес"><i class="symbol">expand_more</i></button>` : ""}
+        ${ok ? `<button type="button" class="icon-btn ghost ip-toggle ${openIpMenu === s.id ? "open" : ""}" data-ip-toggle="${esc(s.id)}" title="Выбрать IP-адрес" aria-label="Выбрать IP-адрес"><i class="symbol">expand_more</i></button>` : ""}
         ${group?.id === "manual" ? `<button type="button" class="icon-btn ghost del" data-del="${esc(s.id)}" title="Удалить сервер" aria-label="Удалить сервер"><i class="symbol">close</i></button>` : ""}
       </span>
     </div>`;
@@ -351,41 +378,61 @@ const serverIpsFor = (s) => serverIps.get(s.id)?.list ?? [];
 const findServer = (id) => data?.subscriptions.flatMap((x) => x.servers).find((x) => x.id === id);
 const rerenderServers = () => (view === "servers" ? renderServers() : renderHomeServers());
 
-/** Собрать адреса всех серверов; стрелка есть у каждого рабочего сервера. */
-async function refreshServerIps() {
-  if (!data) return;
-  let changed = false;
-  const jobs = [];
-  for (const sub of data.subscriptions) {
-    for (const s of sub.servers) {
-      if (!(s.outbound || s.xray)) continue;
-      // Сигнатура: адрес + добавленные/найденные адреса. Изменилась — резолвим заново.
-      const sig = `${s.address}|${(s.extra_addresses ?? []).join(",")}|${(s.auto_addresses ?? []).join(",")}`;
-      const cached = serverIps.get(s.id);
-      if (cached && cached.sig === sig) continue;
-      if (ipsBusy.has(s.id)) continue;
-      ipsBusy.add(s.id);
-      jobs.push(
-        invoke("server_ips", { id: s.id })
-          .then((list) => {
-            serverIps.set(s.id, { sig, list: list ?? [] });
-            if ((cached?.list.length ?? 0) !== (list?.length ?? 0)) changed = true;
-          })
-          .catch(() => {})
-          .finally(() => ipsBusy.delete(s.id)),
-      );
-    }
-  }
-  await Promise.all(jobs);
-  if (!changed) return;
-  rerenderServers();
+function serverSig(s) {
+  return `${s.address}|${(s.extra_addresses ?? []).join(",")}|${(s.auto_addresses ?? []).join(",")}`;
 }
 
-function toggleIpMenu(id) {
+async function ensureServerIps(s) {
+  if (!s || !(s.outbound || s.xray)) return false;
+  const sig = serverSig(s);
+  const cached = serverIps.get(s.id);
+  if (cached && cached.sig === sig) return false;
+  if (ipsBusy.has(s.id)) return false;
+  ipsBusy.add(s.id);
+  try {
+    const list = (await invoke("server_ips", { id: s.id })) ?? [];
+    const prevJson = JSON.stringify(cached?.list ?? []);
+    serverIps.set(s.id, { sig, list });
+    return prevJson !== JSON.stringify(list);
+  } catch {
+    return false;
+  } finally {
+    ipsBusy.delete(s.id);
+  }
+}
+
+/** Собрать адреса видимых серверов ограниченными пачками, не забивая DNS сотнями запросов разом. */
+async function refreshServerIps() {
+  if (!data) return;
+  const sub = data.subscriptions.find((s) => s.id === activeSub);
+  const visible = view === "servers"
+    ? ($("#server-search")?.value.trim() ? data.subscriptions.flatMap((g) => g.servers) : (sub?.servers ?? []))
+    : (sub?.servers ?? []).slice(0, 6);
+  const queue = visible.filter((s) => (s.outbound || s.xray) && serverIps.get(s.id)?.sig !== serverSig(s));
+  if (!queue.length) return;
+  let changed = false;
+  let idx = 0;
+  const workers = Array.from({ length: Math.min(6, queue.length) }, async () => {
+    while (idx < queue.length) {
+      const s = queue[idx++];
+      if (await ensureServerIps(s)) changed = true;
+    }
+  });
+  await Promise.all(workers);
+  if (changed && (view === "home" || view === "servers")) rerenderServers();
+}
+
+async function toggleIpMenu(id) {
   openIpMenu = openIpMenu === id ? null : id;
   addingIpFor = null;
   rerenderServers();
-  if (openIpMenu) pingServerIps(id);
+  if (!openIpMenu) return;
+  const s = findServer(id);
+  if (s && serverIps.get(id)?.sig !== serverSig(s)) {
+    await ensureServerIps(s);
+    if (openIpMenu === id) rerenderServers();
+  }
+  if (openIpMenu === id) pingServerIps(id);
 }
 
 /** Пинг каждого адреса открытого списка (результаты появляются по мере готовности). */
@@ -422,12 +469,16 @@ function paintIpPings() {
 /** Раскрывающийся список адресов под плиткой сервера. */
 function ipDropHtml(s) {
   const ap = pingHtml(s.id);
+  const list = serverIpsFor(s);
   const rows = [`
     <button type="button" class="ip-row ${!s.pinned_ip ? "on" : ""}" data-ip-pick="${esc(s.id)}" data-ip="">
       <span class="radio"></span><span class="lbl">Авто · выбрать лучший адрес</span>
       <span class="ping ${ap.cls}">${esc(ap.text)}</span>
     </button>`];
-  for (const o of serverIpsFor(s)) {
+  if (!list.length && ipsBusy.has(s.id)) {
+    rows.push(`<div class="ip-row"><span class="lbl muted">Определяю адреса…</span></div>`);
+  }
+  for (const o of list) {
     const target = o.ip || o.host;
     if (!target) continue;
     const v = ipPings[`${s.id}|${target}`];
@@ -438,10 +489,13 @@ function ipDropHtml(s) {
       else { cls = v < 200 ? "good" : v < 500 ? "mid" : "bad"; text = `${v} мс`; }
     }
     rows.push(`
-    <button type="button" class="ip-row ${s.pinned_ip === target ? "on" : ""}" data-ip-pick="${esc(s.id)}" data-ip="${esc(target)}" title="${esc(o.host || target)}">
-      <span class="radio"></span><span class="lbl mono">${esc(target)}</span>
-      <span class="ping ${cls}" data-ipping="${esc(`${s.id}|${target}`)}">${esc(text)}</span>
-    </button>`);
+    <div class="ip-row-wrap">
+      <button type="button" class="ip-row ${s.pinned_ip === target ? "on" : ""}" data-ip-pick="${esc(s.id)}" data-ip="${esc(target)}" title="${esc(o.host || target)}">
+        <span class="radio"></span><span class="lbl mono">${esc(target)}</span>
+        <span class="ping ${cls}" data-ipping="${esc(`${s.id}|${target}`)}">${esc(text)}</span>
+      </button>
+      ${o.custom ? `<button type="button" class="icon-btn ghost del ip-del" data-ip-rm="${esc(s.id)}" data-custom="${esc(o.custom)}" title="Удалить адрес ${esc(o.custom)}" aria-label="Удалить адрес"><i class="symbol">close</i></button>` : ""}
+    </div>`);
   }
   rows.push(addingIpFor === s.id ? `
     <div class="ip-add-row">
@@ -456,12 +510,14 @@ function ipDropHtml(s) {
 
 /** Плитка + раскрытый список адресов (если открыт). */
 function serverBlockHtml(s, group) {
-  const has = serverIpsFor(s).length > 0 && !!(s.outbound || s.xray);
-  return serverTileHtml(s, group) + (has && openIpMenu === s.id ? ipDropHtml(s) : "");
+  const ok = !!(s.outbound || s.xray);
+  return serverTileHtml(s, group) + (ok && openIpMenu === s.id ? ipDropHtml(s) : "");
 }
 
 async function pickServerIp(id, ip) {
   openIpMenu = null;
+  liveLatency = null;
+  delayTick = 0;
   await call("pin_server_ip", { id, ip }, ip ? `Подключаемся к ${ip}` : "Автовыбор адреса включён");
   await reload();
 }
@@ -475,6 +531,23 @@ async function saveAddedAddress(id) {
   serverIps.delete(id);
   openIpMenu = id;
   await reload();
+  if (openIpMenu === id) {
+    const s = findServer(id);
+    if (s) { await ensureServerIps(s); rerenderServers(); pingServerIps(id); }
+  }
+}
+
+/** Удалить один конкретный добавленный пользователем адрес. */
+async function removeAddedAddress(id, custom) {
+  if (!custom) return;
+  await call("add_server_address", { id, address: `-${custom}` }, "Адрес удалён");
+  serverIps.delete(id);
+  openIpMenu = id;
+  await reload();
+  if (openIpMenu === id) {
+    const s = findServer(id);
+    if (s) { await ensureServerIps(s); rerenderServers(); pingServerIps(id); }
+  }
 }
 
 /** Фокус и обработчики поля «добавить адрес» после перерисовки. */
@@ -522,7 +595,7 @@ function matchingServers(sub, query) {
     return words.every(word => text.includes(word));
   });
 }
-$("#server-search").oninput = renderServers;
+$("#server-search").oninput = () => { renderServers(); refreshServerIps(); };
 $("#ping-btn").onclick = () => { if (activeSub) runPing(activeSub); };
 $("#home-auto").onclick = () => pickServer("auto+");
 
@@ -535,7 +608,7 @@ function subCardHtml(sub) {
     meta.push(info.total ? `${bytes(used)} / ${bytes(info.total)}` : `${bytes(used)} · безлимит`);
     if (info.expire) {
       const d = new Date(info.expire * 1000);
-      const days = Math.ceil((info.expire - Date.now()) / 86400000);
+      const days = Math.ceil((info.expire * 1000 - Date.now()) / 86400000);
       meta.push(days >= 0 ? `до ${d.toLocaleDateString("ru-RU")} (${days} дн.)` : `истекла ${d.toLocaleDateString("ru-RU")}`);
     } else meta.push("бессрочно");
   }
@@ -581,7 +654,7 @@ function renderServers() {
   $("#sub-tabs").innerHTML = subs.map(subCardHtml).join("");
   $$("#sub-tabs .sub-card").forEach((card) => {
     const sub = subs.find((s) => s.id === card.dataset.sub);
-    const pick = () => { activeSub = sub.id; renderServers(); };
+    const pick = () => { activeSub = sub.id; renderServers(); refreshServerIps(); };
     card.onclick = (e) => { if (!e.target.closest("button")) pick(); };
     card.onkeydown = (e) => {
       if ((e.key === "Enter" || e.key === " ") && !e.target.closest("button")) { e.preventDefault(); pick(); }
@@ -834,6 +907,7 @@ const APP_TEXT = {
 
 const APP_LABELS_KEY = "tunnelka.app-labels.v1";
 const ROUTE_DIRECT = "direct";
+const ROUTE_PROXY = "__proxy";
 let appLabels = (() => {
   try { return JSON.parse(localStorage.getItem(APP_LABELS_KEY) || "{}") || {}; }
   catch { return {}; }
@@ -928,6 +1002,7 @@ $("#app-input").onkeydown = (e) => { if (e.key === "Enter") $("#app-add").click(
 let editingRoute = null; // { kind: "app" | "site", idx: number }
 
 function routeDestInfo(serverId, servers) {
+  if (serverId === ROUTE_PROXY) return { dest: "Через VPN · выбранный сервер", cls: "proxy" };
   if (serverId === ROUTE_DIRECT) return { dest: "Без VPN · напрямую", cls: "direct" };
   if (!serverId) return { dest: "Без интернета", cls: "blocked" };
   if (servers.has(serverId)) return { dest: servers.get(serverId), cls: "" };
@@ -944,10 +1019,14 @@ function renderAppRoutes() {
     }
   }
   const select = $("#route-target");
-  if (select.value !== ROUTE_DIRECT && !servers.has(select.value)) select.value = "";
-  select.querySelector("span").textContent = select.value === ROUTE_DIRECT
-    ? "Без VPN"
-    : (servers.get(select.value) ?? "Без интернета");
+  if (select.value !== ROUTE_PROXY && select.value !== ROUTE_DIRECT && select.value !== "" && !servers.has(select.value)) {
+    select.value = ROUTE_PROXY;
+  }
+  select.querySelector("span").textContent = select.value === ROUTE_PROXY
+    ? "Через VPN"
+    : select.value === ROUTE_DIRECT
+      ? "Без VPN"
+      : (servers.get(select.value) ?? "Без интернета");
   const items = [
     ...splitDraft.app_routes.map((r, i) => ({
       kind: "app", idx: i, title: appLabels[r.app] ?? r.app, raw: r.app, server: r.server,
@@ -1029,6 +1108,9 @@ function renderTargetList() {
   const q = query.toLowerCase();
   const target = editingRouteValue();
   const groups = [];
+  if (!q || "через vpn впн текущий сервер".includes(q)) {
+    groups.push(`<button type="button" data-target="${ROUTE_PROXY}" aria-pressed="${target === ROUTE_PROXY}"><span>Через VPN</span><small>выбранный сервер</small></button>`);
+  }
   if (!q || "без vpn впн напрямую".includes(q)) {
     groups.push(`<button type="button" data-target="${ROUTE_DIRECT}" aria-pressed="${target === ROUTE_DIRECT}"><span>Без VPN</span><small>напрямую</small></button>`);
   }

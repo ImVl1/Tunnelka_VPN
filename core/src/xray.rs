@@ -482,25 +482,70 @@ pub fn primary(v: &Value) -> &Value {
     .unwrap_or(v)
 }
 
-/// Заменить все поля `address` (адреса серверов) внутри outbound Xray на закреплённый IP.
-/// SNI (`serverName`) не трогаем — TLS по-прежнему проверяется по домену.
+/// Заменяет адрес сервера (`settings.address` или первый элемент `vnext`/`servers`)
+/// у целевого прокси-outbound'а на закреплённый IP/хост.
+/// DNS-серверы внутри `bundle["dns"]` и промежуточные узлы цепочек (`dialerProxy`)
+/// не затрагиваются; если это балансировщик, он сворачивается к основному узлу.
+/// SNI (`serverName`) сохраняется доменным, чтобы не ломалась проверка сертификата.
 pub fn pin_addresses(v: &mut Value, ip: &str) {
-    match v {
-        Value::Object(map) => {
-            for (k, val) in map.iter_mut() {
-                if k == "address" && val.is_string() {
-                    *val = json!(ip);
-                } else {
-                    pin_addresses(val, ip);
+    if is_bundle(v) {
+        if v.get("balancer").is_some() {
+            let list: Vec<&Value> = v["outbounds"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
+            let main_tag = primary(v)["tag"].as_str().unwrap_or("").to_string();
+            if !main_tag.is_empty() {
+                *v = sub_bundle(v, &list, &main_tag);
+            }
+        }
+        let main_tag = primary(v)["tag"].as_str().map(|s| s.to_string());
+        if let Some(arr) = v.get_mut("outbounds").and_then(|o| o.as_array_mut()) {
+            let idx = main_tag
+                .as_deref()
+                .and_then(|m| arr.iter().position(|o| o["tag"].as_str() == Some(m)))
+                .or_else(|| arr.iter().position(|o| o["protocol"].as_str().map(|p| XRAY_PROTOCOLS.contains(&p)).unwrap_or(false)));
+            if let Some(i) = idx {
+                pin_single_outbound(&mut arr[i], ip);
+            }
+        }
+    } else {
+        pin_single_outbound(v, ip);
+    }
+}
+
+fn pin_single_outbound(ob: &mut Value, ip: &str) {
+    let old_host = outbound_endpoint(ob).0;
+    if !old_host.is_empty() && old_host.parse::<std::net::IpAddr>().is_err() {
+        for key in ["tlsSettings", "realitySettings"] {
+            if let Some(tls) = ob
+                .pointer_mut(&format!("/streamSettings/{key}"))
+                .and_then(|t| t.as_object_mut())
+            {
+                let empty = tls
+                    .get("serverName")
+                    .and_then(|s| s.as_str())
+                    .map(|s| s.is_empty())
+                    .unwrap_or(true);
+                if empty {
+                    tls.insert("serverName".into(), json!(old_host));
                 }
             }
         }
-        Value::Array(arr) => {
-            for x in arr.iter_mut() {
-                pin_addresses(x, ip);
+    }
+    let Some(st) = ob.get_mut("settings").and_then(|s| s.as_object_mut()) else { return };
+    if st.contains_key("address") {
+        st.insert("address".into(), json!(ip));
+        return;
+    }
+    for key in ["vnext", "servers"] {
+        if let Some(arr) = st.get_mut(key).and_then(|a| a.as_array_mut()) {
+            for item in arr.iter_mut() {
+                if let Some(m) = item.as_object_mut() {
+                    if m.contains_key("address") {
+                        m.insert("address".into(), json!(ip));
+                    }
+                }
             }
+            return;
         }
-        _ => {}
     }
 }
 
@@ -975,5 +1020,27 @@ mod tests {
         // DNS-серверы подписки не используются для адресов серверов.
         assert_eq!(x["dns"]["servers"], json!(["tcp://77.88.8.8:53", "77.88.8.8"]));
         assert_eq!(x["routing"]["rules"][0]["inboundTag"][0], "xray-dns");
+    }
+
+    #[test]
+    fn pin_addresses_keeps_dns_and_relay_intact() {
+        let cfg = json!({
+            "outbounds": [
+                {"tag": "relay", "protocol": "vless", "settings": {"vnext": [{"address": "ru.example.com", "port": 443, "users": [{"id": "r"}]}]}},
+                {"tag": "exit", "protocol": "vless", "settings": {"vnext": [{"address": "de.example.com", "port": 443, "users": [{"id": "u"}]}]},
+                 "streamSettings": {"network": "tcp", "security": "tls", "tlsSettings": {}, "sockopt": {"dialerProxy": "relay"}}}
+            ],
+            "dns": {"servers": [{"address": "8.8.8.8"}]},
+            "routing": {"rules": [{"type": "field", "network": "tcp,udp", "outboundTag": "exit"}]}
+        });
+        let (_, mut b) = outbound_from_config(&cfg).unwrap();
+        pin_addresses(&mut b, "203.0.113.10");
+        assert_eq!(b["dns"]["servers"][0]["address"], "8.8.8.8");
+        let outs = b["outbounds"].as_array().unwrap();
+        let relay = outs.iter().find(|o| o["tag"] == "relay").unwrap();
+        let exit = outs.iter().find(|o| o["tag"] == "exit").unwrap();
+        assert_eq!(outbound_endpoint(relay).0, "ru.example.com");
+        assert_eq!(outbound_endpoint(exit).0, "203.0.113.10");
+        assert_eq!(exit["streamSettings"]["tlsSettings"]["serverName"], "de.example.com");
     }
 }

@@ -111,3 +111,24 @@ fn physical_index() -> Option<u32> {
 fn physical_index() -> Option<u32> {
     None
 }
+
+/// Ждёт, пока Windows окончательно уберёт виртуальный TUN-адаптер после выхода
+/// sing-box, чтобы следующий запуск TUN не столкнулся с ещё не закрытым устройством.
+#[cfg(windows)]
+pub fn wait_tun_gone(timeout: Duration) {
+    use windows_sys::Win32::NetworkManagement::IpHelper::ConvertInterfaceAliasToLuid;
+    use windows_sys::Win32::NetworkManagement::Ndis::NET_LUID_LH;
+
+    let alias: Vec<u16> = tunnelka_core::singbox::TUN_NAME.encode_utf16().chain(Some(0)).collect();
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        let mut luid: NET_LUID_LH = unsafe { std::mem::zeroed() };
+        if unsafe { ConvertInterfaceAliasToLuid(alias.as_ptr(), &mut luid) } != 0 {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+}
+
+#[cfg(not(windows))]
+pub fn wait_tun_gone(_timeout: Duration) {}
