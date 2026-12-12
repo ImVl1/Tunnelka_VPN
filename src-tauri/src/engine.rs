@@ -264,6 +264,7 @@ impl Paths {
 pub struct Engine {
     pub paths: Paths,
     state: Mutex<Persisted>,
+    load_error: Option<String>,
     rt: Mutex<Rt>,
     logs: Arc<Mutex<VecDeque<String>>>,
     http: reqwest::Client,
@@ -322,13 +323,40 @@ struct ProcSpec {
     args: Vec<String>,
 }
 
+fn remove_profile_files(paths: &Paths) -> Result<(), String> {
+    // Сначала закрываем вход для плитки, затем удаляем устаревшие данные ядер.
+    for path in [paths.vpn_dir.join("profile.json"), paths.config.clone(), paths.xray_config.clone()] {
+        match std::fs::remove_file(path) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(format!("не удалось удалить старый профиль VPN: {e}")),
+        }
+    }
+    Ok(())
+}
+
+fn read_state(path: &std::path::Path) -> Result<Persisted, String> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Persisted::default()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let st: Persisted = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    if st.format > FORMAT {
+        return Err("нужна более новая версия Tunnelka".into());
+    }
+    Ok(st)
+}
+
 impl Engine {
     pub fn load(paths: Paths) -> Arc<Self> {
         let _ = std::fs::create_dir_all(&paths.data);
-        let mut st: Persisted = std::fs::read_to_string(&paths.state)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+        let (mut st, load_error) = match read_state(&paths.state) {
+            Ok(st) => (st, None),
+            Err(e) => (Persisted::default(), Some(format!(
+                "Не удалось прочитать state.json ({e}). Файл сохранён без изменений. Проверьте его и перезапустите Tunnelka."
+            ))),
+        };
         st.settings.split.normalize();
         if st.format < FORMAT {
             for sub in st.subscriptions.iter_mut().filter(|s| s.url.is_some()) {
@@ -348,11 +376,16 @@ impl Engine {
         let engine = Arc::new(Engine {
             paths,
             state: Mutex::new(st),
+            load_error,
             rt: Mutex::new(Rt::default()),
             logs: Arc::new(Mutex::new(VecDeque::new())),
             http,
         });
-        engine.save();
+        if let Some(err) = &engine.load_error {
+            engine.log(err.clone());
+        } else {
+            engine.save();
+        }
         // Остатки временной проверки серверов.
         let _ = std::fs::remove_dir_all(engine.paths.data.join("probe"));
         // На Android ядрами управляет VPN-сервис, он может работать и без окна.
@@ -407,13 +440,26 @@ impl Engine {
         self.paths.vpn_dir.join("profile.json")
     }
 
+    fn writable(&self) -> Result<(), String> {
+        match &self.load_error {
+            Some(err) => Err(err.clone()),
+            None => Ok(()),
+        }
+    }
+
     fn save(&self) {
-        let st = self.state.lock().unwrap().clone();
-        if let Ok(text) = serde_json::to_string_pretty(&st) {
-            let tmp = self.paths.state.with_extension("json.tmp");
-            if std::fs::write(&tmp, text).is_ok() {
-                let _ = std::fs::rename(&tmp, &self.paths.state);
-            }
+        if self.load_error.is_some() {
+            return;
+        }
+        // Сериализуем и заменяем файл под одной блокировкой, включая общую временную копию.
+        let st = self.state.lock().unwrap();
+        let tmp = self.paths.state.with_extension("json.tmp");
+        let result = serde_json::to_vec_pretty(&*st)
+            .map_err(std::io::Error::other)
+            .and_then(|text| std::fs::write(&tmp, text))
+            .and_then(|_| std::fs::rename(&tmp, &self.paths.state));
+        if let Err(e) = result {
+            self.log(format!("[app] ошибка сохранения state.json: {e}"));
         }
     }
 
@@ -590,6 +636,7 @@ impl Engine {
 
     /// Добавляет подписку по ссылке или, если это не http(s), — серверы из текста.
     pub async fn add_subscription(self: &Arc<Self>, input: &str) -> Result<String, String> {
+        self.writable()?;
         let input = input.trim();
         if input.is_empty() {
             return Err("вставьте ссылку на подписку или ссылки на серверы".into());
@@ -653,10 +700,9 @@ impl Engine {
     }
 
     pub fn add_manual(&self, text: &str) -> Result<usize, String> {
+        self.writable()?;
         let f = subscription::parse_body(text, MANUAL_SUB);
-        if f.servers.is_empty() {
-            return Err("не найдено ни одной ссылки на сервер".into());
-        }
+        f.require_usable()?;
         let added;
         {
             let mut st = self.state.lock().unwrap();
@@ -787,21 +833,34 @@ impl Engine {
         res.map(|_| changed)
     }
 
-    async fn sync_after_sub_change(self: &Arc<Self>) {
-        if !self.is_running() || self.rt.lock().unwrap().paused {
-            return;
+    // Кнопка в шторке проверяет наличие profile.json. Устаревший профиль нельзя
+    // использовать даже после остановки VPN или перезапуска приложения.
+    fn invalidate_profile(&self) -> Result<(), String> {
+        if PLATFORM == Platform::Android {
+            remove_profile_files(&self.paths)?;
         }
-        if self.state.lock().unwrap().selected.is_none() {
+        Ok(())
+    }
+
+    async fn sync_after_sub_change(self: &Arc<Self>) -> Result<(), String> {
+        let running = self.is_running();
+        self.invalidate_profile()?;
+        if !running {
+            return Ok(());
+        }
+        let paused = self.rt.lock().unwrap().paused;
+        if paused || self.state.lock().unwrap().selected.is_none() {
             self.disconnect();
+            Ok(())
         } else {
-            let _ = self.restart_if_running().await;
+            self.restart_if_running().await
         }
     }
 
     pub async fn update_subscription(self: &Arc<Self>, id: &str) -> Result<(), String> {
         let changed = self.update_subscription_inner(id).await?;
         if changed {
-            self.sync_after_sub_change().await;
+            self.sync_after_sub_change().await?;
         }
         Ok(())
     }
@@ -830,7 +889,9 @@ impl Engine {
             }
         }
         if any_changed {
-            self.sync_after_sub_change().await;
+            if let Err(e) = self.sync_after_sub_change().await {
+                self.log(format!("[app] ошибка применения обновления: {e}"));
+            }
         }
     }
 
@@ -852,32 +913,62 @@ impl Engine {
             }
         }
         if any_changed {
-            self.sync_after_sub_change().await;
+            if let Err(e) = self.sync_after_sub_change().await {
+                errors.push(e);
+            }
         }
         errors
     }
 
-    pub fn remove_subscription(&self, id: &str) {
-        let was_active = self.is_running() && {
-            let st = self.state.lock().unwrap();
-            match st.selected.as_deref().and_then(|sel| find_selection(&st.subscriptions, sel)) {
-                Some(Picked::Auto(sub)) | Some(Picked::Server(sub, _)) => sub.id == id,
-                _ => false,
+    pub async fn remove_subscription(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        self.remove_entry(id, false).await
+    }
+
+    pub async fn remove_server(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        self.remove_entry(id, true).await
+    }
+
+    async fn remove_entry(self: &Arc<Self>, id: &str, manual: bool) -> Result<(), String> {
+        self.writable()?;
+        let (running, stop) = {
+            // Не даём параллельному connect снять копию старого списка.
+            let mut rt = self.rt.lock().unwrap();
+            if rt.busy {
+                return Err("подождите, идёт подключение".into());
             }
-        };
-        if was_active {
-            self.disconnect();
-        }
-        let empty_after = {
+            self.reap(&mut rt);
             let mut st = self.state.lock().unwrap();
-            st.subscriptions.retain(|s| s.id != id);
+            // Даже если удалена другая подписка, её серверы могут входить
+            // в «Автовыбор+» или индивидуальные правила.
+            let selected = st.selected.as_deref().and_then(|sel| find_selection(&st.subscriptions, sel));
+            let active = match selected {
+                Some(Picked::Server(sub, s)) => if manual { s.id == id } else { sub.id == id },
+                Some(Picked::Auto(sub)) => !manual && sub.id == id,
+                _ => false,
+            };
+            if manual {
+                let sub = st.subscriptions.iter_mut().find(|s| s.id == MANUAL_SUB)
+                    .ok_or("группа не найдена")?;
+                let index = sub.servers.iter().position(|s| s.id == id).ok_or("сервер не найден")?;
+                self.invalidate_profile()?;
+                sub.servers.remove(index);
+            } else {
+                let index = st.subscriptions.iter().position(|s| s.id == id).ok_or("подписка не найдена")?;
+                self.invalidate_profile()?;
+                st.subscriptions.remove(index);
+            }
             repair_selection(&mut st);
-            st.selected.is_none()
+            (Self::live(&rt), active || st.selected.is_none() || rt.paused)
         };
-        if empty_after && self.is_running() {
-            self.disconnect();
-        }
         self.save();
+        if running {
+            if stop {
+                self.disconnect();
+            } else {
+                self.restart_if_running().await?;
+            }
+        }
+        Ok(())
     }
 
     pub fn rename_subscription(&self, id: &str, name: &str) {
@@ -886,25 +977,6 @@ impl Engine {
             if let Some(s) = st.subscriptions.iter_mut().find(|s| s.id == id) {
                 s.name = name.trim().chars().take(80).collect();
             }
-        }
-        self.save();
-    }
-
-    pub fn remove_server(&self, id: &str) {
-        let was_active = self.is_running()
-            && self.state.lock().unwrap().selected.as_deref() == Some(id);
-        if was_active {
-            self.disconnect();
-        }
-        {
-            let mut st = self.state.lock().unwrap();
-            for sub in st.subscriptions.iter_mut().filter(|s| s.id == MANUAL_SUB) {
-                sub.servers.retain(|s| s.id != id);
-            }
-            if st.selected.as_deref() == Some(id) {
-                st.selected = None;
-            }
-            repair_selection(&mut st);
         }
         self.save();
     }
@@ -945,8 +1017,7 @@ impl Engine {
         rt.active_sub = None;
         rt.gen += 1;
         if rt.sysproxy_on {
-            let _ = sysproxy::unset();
-            rt.sysproxy_on = false;
+            self.restore_sysproxy(rt);
         }
         let tail = self.last_error_line();
         let reason = format!(
@@ -1123,7 +1194,7 @@ impl Engine {
             selected_name: subs_name.as_ref().map(|n| n.0.clone()),
             selected_protocol: subs_name.and_then(|n| n.1),
             active_sub: rt.active_sub.clone(),
-            last_error: rt.last_error.clone(),
+            last_error: self.load_error.clone().or_else(|| rt.last_error.clone()),
             notice: rt.notice.clone(),
             core_found: self.paths.singbox.exists(),
             xray_found: self.paths.xray.exists(),
@@ -1391,6 +1462,8 @@ impl Engine {
 
     /// Windows: запускает Xray (если нужен) и sing-box и ждёт, пока ядро ответит.
     async fn start_cores(&self, config: &singbox::Built, mode: Mode, run: &Runtime) -> Result<(), String> {
+        // Все конфиги записываем до запуска первого процесса.
+        write_private(&self.paths.config, &config.singbox)?;
         // Сначала Xray: sing-box будет подключаться к его SOCKS-входам.
         let xray_child = match &config.xray {
             Some(xcfg) => {
@@ -1408,7 +1481,6 @@ impl Engine {
             }
             None => None,
         };
-        write_private(&self.paths.config, &config.singbox)?;
         self.log(format!(
             "[app] запуск ядра, режим: {}",
             if mode == Mode::Tun { "TUN" } else { "системный прокси" }
@@ -1431,7 +1503,7 @@ impl Engine {
             Ok(c) => c,
             Err(e) => {
                 if let Some(mut x) = xray_child {
-                    let _ = x.kill();
+                    crate::procs::stop_child(&mut x, Duration::from_millis(800));
                 }
                 return Err(e);
             }
@@ -2141,33 +2213,15 @@ impl Engine {
     /// предупреждает.
     async fn check_exit(&self) {
         let gen = self.rt.lock().unwrap().gen;
-        // Запрос идёт через локальный прокси работающего подключения (mixed-in),
-        // а не напрямую: в TUN-режиме без него запрос пошёл бы через туннель,
-        // и в режиме «только выбранные» процесс tunnelka.exe не входит в список
-        // приложений — route.final = direct, и IP выхода не определился бы.
-        let client = {
-            let rt = self.rt.lock().unwrap();
-            if rt.run.mixed_port != 0 {
-                let auth = if rt.run.mixed_auth {
-                    format!("{}:{}@", rt.run.socks_user, rt.run.socks_pass)
-                } else {
-                    String::new()
-                };
-                let url = format!("socks5://{auth}127.0.0.1:{}", rt.run.mixed_port);
-                reqwest::Proxy::all(&url).ok()
-                    .and_then(|p| {
-                        reqwest::Client::builder()
-                            .proxy(p)
-                            .timeout(Duration::from_secs(12))
-                            .user_agent("curl/8.9")
-                            .build()
-                            .ok()
-                    })
-                    .unwrap_or_else(|| self.http.clone())
-            } else {
-                self.http.clone()
-            }
-        };
+        // Без локального прокси проверка показала бы адрес провайдера.
+        let Some(url) = self.live_proxy() else { return };
+        let Ok(proxy) = reqwest::Proxy::all(&url) else { return };
+        let Ok(client) = reqwest::Client::builder()
+            .proxy(proxy)
+            .timeout(Duration::from_secs(12))
+            .user_agent("curl/8.9")
+            .build()
+        else { return };
         let mut found: Option<(String, String, String)> = None;
         if let Ok(r) = client.get("https://ipinfo.io/json").send().await {
             if let Ok(v) = r.json::<serde_json::Value>().await {
@@ -2234,6 +2288,13 @@ impl Engine {
         true
     }
 
+    fn restore_sysproxy(&self, rt: &mut Rt) {
+        match sysproxy::unset() {
+            Ok(()) => rt.sysproxy_on = false,
+            Err(e) => self.log(format!("[app] не удалось восстановить системный прокси: {e}")),
+        }
+    }
+
     /// Останавливает ядра, VPN и системный прокси. Kill switch не трогает.
     fn stop_process(&self) {
         let (children, was_tun) = {
@@ -2248,8 +2309,7 @@ impl Engine {
             let was_tun = rt.child.is_some() && rt.mode == Mode::Tun;
             let children = [rt.child.take(), rt.xray.take()];
             if rt.sysproxy_on {
-                let _ = sysproxy::unset();
-                rt.sysproxy_on = false;
+                self.restore_sysproxy(&mut rt);
             }
             rt.active_sub = None;
             rt.started_at = 0;
@@ -2325,7 +2385,7 @@ impl Engine {
         if self.is_running() {
             self.connect().await.map(|_| ())
         } else {
-            Ok(())
+            self.invalidate_profile()
         }
     }
 
@@ -2349,6 +2409,10 @@ impl Engine {
             (Self::live(&rt) && !rt.paused, rt.tags.contains(&tag), rt.domestic)
         };
         if !running {
+            self.invalidate_profile()?;
+            if self.rt.lock().unwrap().paused {
+                return Ok(self.disconnect());
+            }
             return Ok(self.status());
         }
         // Автовыбор проверяет серверы, только если запущен с ним; российский
@@ -2563,6 +2627,7 @@ impl Engine {
     }
 
     pub async fn save_settings(self: &Arc<Self>, mut new: Settings) -> Result<Status, String> {
+        self.writable()?;
         let old = self.settings();
         if new.mixed_port != 0 && new.mixed_port < 1024 {
             return Err(format!("порт {} недопустим, используйте 1024–65535 или 0", new.mixed_port));
@@ -3378,6 +3443,96 @@ mod health_tests {
     use std::io::Write;
     use super::*;
 
+    fn synthetic_engine(dir: &std::path::Path, load_error: Option<String>) -> Arc<Engine> {
+        let mut paths = Paths::new(dir.to_owned(), None, None);
+        // Исключаем запуск установленных ядер, в том числе при проверке перезапуска.
+        paths.singbox = dir.join("absent-test-core");
+        paths.xray = dir.join("absent-test-xray");
+        Arc::new(Engine {
+            paths,
+            rt: Mutex::new(Rt::default()),
+            state: Mutex::new(Persisted::default()),
+            load_error,
+            logs: Arc::new(Mutex::new(VecDeque::new())),
+            http: reqwest::Client::builder().no_proxy().build().unwrap(),
+        })
+    }
+
+    #[test]
+    fn removing_live_auto_member_rebuilds_or_stops_instead_of_using_stale_config() {
+        let dir = std::env::current_dir().unwrap().join(random_token());
+        std::fs::create_dir(&dir).unwrap();
+        let engine = synthetic_engine(&dir, None);
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        engine.add_manual("trojan://p@a.invalid:443\ntrojan://p@b.invalid:443").unwrap();
+        let sub = engine.snapshot().subscriptions.remove(0);
+        let first = &sub.servers[0].id;
+        let second = &sub.servers[1].id;
+        assert_eq!(engine.snapshot().selected.as_deref(), Some("auto:manual"));
+        // Подменяем только признак активности. Недоступное ядро обязано остановить старую сессию.
+        engine.rt.lock().unwrap().vpn_on = true;
+        let err = runtime.block_on(engine.remove_server(first)).unwrap_err();
+        assert!(err.contains("absent-test-core"));
+        let saved = read_state(&engine.paths.state).unwrap();
+        assert_eq!(saved.selected.as_ref(), Some(second));
+        assert_eq!(saved.subscriptions[0].servers.len(), 1);
+        assert!(engine.rt.lock().unwrap().gen > 0);
+
+        let mut other = sub.clone();
+        other.id = "second".into();
+        other.servers.truncate(1);
+        {
+            let mut state = engine.state.lock().unwrap();
+            state.subscriptions.push(other);
+            state.selected = Some(Selection::AUTO_ALL.into());
+        }
+        engine.rt.lock().unwrap().vpn_on = true;
+        let err = runtime.block_on(engine.remove_subscription("second")).unwrap_err();
+        assert!(err.contains("absent-test-core"));
+        let saved = read_state(&engine.paths.state).unwrap();
+        assert_eq!(saved.subscriptions.len(), 1);
+        assert_eq!(saved.selected.as_ref(), Some(second));
+        std::fs::remove_file(&engine.paths.state).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn missing_state_is_new_but_corrupt_or_newer_state_is_not() {
+        let dir = std::env::current_dir().unwrap().join(random_token());
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("state.json");
+        assert!(read_state(&path).unwrap().subscriptions.is_empty());
+        for raw in ["{", r#"{"format":999}"#] {
+            std::fs::write(&path, raw).unwrap();
+            let error = read_state(&path).unwrap_err();
+            let engine = synthetic_engine(&dir, Some(error));
+            assert!(engine.add_manual("trojan://p@a.invalid:443").is_err());
+            engine.save();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+        }
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn android_profile_invalidation_keeps_state_and_is_idempotent() {
+        let dir = std::env::current_dir().unwrap().join(random_token());
+        std::fs::create_dir(&dir).unwrap();
+        let paths = Paths::new(dir.clone(), None, Some(dir.clone()));
+        for file in [&paths.state, &paths.config, &paths.xray_config, &paths.vpn_dir.join("profile.json")] {
+            std::fs::write(file, "{}").unwrap();
+        }
+        remove_profile_files(&paths).unwrap();
+        remove_profile_files(&paths).unwrap();
+        assert!(paths.state.exists());
+        assert!(!paths.vpn_dir.join("profile.json").exists());
+        assert!(!paths.config.exists() && !paths.xray_config.exists());
+        std::fs::remove_file(paths.state).unwrap();
+        std::fs::remove_dir(paths.vpn_dir).unwrap();
+        std::fs::remove_dir(paths.ruleset_dir).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
     #[test]
     fn fast_group_member_wins_while_another_probe_is_stalled() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -3388,6 +3543,7 @@ mod health_tests {
             paths: Paths::new(std::env::temp_dir(), None, None),
             rt: Mutex::new(rt),
             state: Mutex::new(Persisted::default()),
+            load_error: None,
             logs: Arc::new(Mutex::new(VecDeque::new())),
             http: reqwest::Client::builder().no_proxy().build().unwrap(),
         };

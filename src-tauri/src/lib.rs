@@ -47,8 +47,7 @@ async fn update_all(e: E<'_>) -> Result<Vec<String>, String> {
 
 #[tauri::command]
 async fn remove_subscription(e: E<'_>, id: String) -> Result<(), String> {
-    e.remove_subscription(&id);
-    Ok(())
+    e.remove_subscription(&id).await
 }
 
 #[tauri::command]
@@ -62,8 +61,8 @@ fn add_manual(e: E<'_>, text: String) -> Result<usize, String> {
 }
 
 #[tauri::command]
-fn remove_server(e: E<'_>, id: String) {
-    e.remove_server(&id)
+async fn remove_server(e: E<'_>, id: String) -> Result<(), String> {
+    e.remove_server(&id).await
 }
 
 #[tauri::command]

@@ -827,6 +827,11 @@ pub fn build(input: &BuildInput) -> Result<Built, String> {
         // На Android процессы приложения исключены из VPN системой.
         rules.push(json!({"process_name": [input.xray_process.unwrap()], "outbound": TAG_DIRECT}));
     }
+    // Только служебный вход Windows TUN. Разделение приложений не должно
+    // отправлять проверку выхода и загрузку через живой VPN напрямую.
+    if !android && input.mode == Mode::Tun && rt.mixed_port != 0 && rt.mixed_auth {
+        rules.push(json!({"inbound": ["mixed-in"], "outbound": TAG_PROXY}));
+    }
     rules.extend(pinned_rules);
     rules.extend(site_route_rules);
     rules.push(json!({"ip_is_private": true, "outbound": TAG_DIRECT}));
@@ -1175,6 +1180,24 @@ mod tests {
         // IPv6 выключен — блокируется, а не утекает мимо VPN.
         assert_eq!(cfg["route"]["rules"][2]["ip_version"], 6);
         assert!(!cfg["dns"].to_string().contains("ip_cidr"));
+    }
+
+    #[test]
+    fn windows_tun_service_proxy_uses_vpn_in_include_mode() {
+        let mut st = Settings::default();
+        st.split.app_mode = AppMode::Include;
+        st.split.apps_include = vec!["chrome.exe".into()];
+        let servers = servers();
+        let mut r = rt();
+        r.mixed_port = 45000;
+        r.mixed_auth = true;
+        let cfg = build(&input(&st, &servers, &servers[0].id, &r)).unwrap().singbox;
+        assert_eq!(cfg["route"]["final"], "direct");
+        let rules = cfg["route"]["rules"].as_array().unwrap();
+        assert!(rules.iter().any(|r| r["inbound"][0] == "mixed-in" && r["outbound"] == TAG_PROXY));
+        st.mode = Mode::Proxy;
+        let proxy = build(&input(&st, &servers, &servers[0].id, &r)).unwrap().singbox;
+        assert!(!proxy["route"]["rules"].as_array().unwrap().iter().any(|r| r["inbound"][0] == "mixed-in"));
     }
 
     #[test]

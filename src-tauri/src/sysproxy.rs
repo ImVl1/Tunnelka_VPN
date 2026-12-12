@@ -4,17 +4,54 @@ pub const BYPASS: &str = "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19
 
 #[cfg(windows)]
 mod imp {
+    use std::io::{self, ErrorKind};
     use std::sync::Mutex;
     use winreg::enums::HKEY_CURRENT_USER;
-    use winreg::RegKey;
+    use winreg::{RegKey, RegValue};
 
     use super::BYPASS;
 
     const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
 
     struct PrevProxy {
-        server: Option<String>,
-        override_list: Option<String>,
+        enabled: Option<RegValue>,
+        server: Option<RegValue>,
+        override_list: Option<RegValue>,
+    }
+
+    fn read(key: &RegKey, name: &str) -> io::Result<Option<RegValue>> {
+        match key.get_raw_value(name) {
+            Ok(v) => Ok(Some(v)),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    impl PrevProxy {
+        fn capture(key: &RegKey) -> io::Result<Self> {
+            Ok(Self {
+                enabled: read(key, "ProxyEnable")?,
+                server: read(key, "ProxyServer")?,
+                override_list: read(key, "ProxyOverride")?,
+            })
+        }
+
+        fn restore(&self, key: &RegKey) -> io::Result<()> {
+            for (name, value) in [
+                ("ProxyServer", &self.server),
+                ("ProxyOverride", &self.override_list),
+                ("ProxyEnable", &self.enabled),
+            ] {
+                match value {
+                    Some(v) => key.set_raw_value(name, v)?,
+                    None => match key.delete_value(name) {
+                        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+                        _ => (),
+                    },
+                }
+            }
+            Ok(())
+        }
     }
 
     static PREV: Mutex<Option<PrevProxy>> = Mutex::new(None);
@@ -37,38 +74,33 @@ mod imp {
     pub fn set(port: u16) -> Result<(), String> {
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         let (key, _) = hkcu.create_subkey(KEY).map_err(|e| e.to_string())?;
-        {
-            let mut prev = PREV.lock().unwrap();
-            if prev.is_none() {
-                let server: Option<String> = key.get_value("ProxyServer").ok();
-                let override_list: Option<String> = key.get_value("ProxyOverride").ok();
-                // Сохраняем только чужие настройки прокси (не наш прошлый 127.0.0.1).
-                if !server.as_deref().unwrap_or("").starts_with("127.0.0.1:") {
-                    *prev = Some(PrevProxy { server, override_list });
-                }
-            }
+        let mut prev = PREV.lock().unwrap();
+        if prev.is_none() {
+            *prev = Some(PrevProxy::capture(&key).map_err(|e| e.to_string())?);
         }
-        key.set_value("ProxyEnable", &1u32).map_err(|e| e.to_string())?;
-        key.set_value("ProxyServer", &format!("127.0.0.1:{port}"))
-            .map_err(|e| e.to_string())?;
-        key.set_value("ProxyOverride", &BYPASS)
-            .map_err(|e| e.to_string())?;
+        let result = key.set_value("ProxyServer", &format!("127.0.0.1:{port}"))
+            .and_then(|_| key.set_value("ProxyOverride", &BYPASS))
+            .and_then(|_| key.set_value("ProxyEnable", &1u32));
+        if let Err(e) = result {
+            let rollback = prev.as_ref().unwrap().restore(&key);
+            refresh();
+            if let Err(err) = rollback {
+                return Err(format!("{e}; ошибка восстановления прокси: {err}"));
+            }
+            *prev = None;
+            return Err(e.to_string());
+        }
         refresh();
         Ok(())
     }
 
     pub fn unset() -> Result<(), String> {
+        let mut prev = PREV.lock().unwrap();
+        let Some(snapshot) = prev.as_ref() else { return Ok(()) };
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         let (key, _) = hkcu.create_subkey(KEY).map_err(|e| e.to_string())?;
-        key.set_value("ProxyEnable", &0u32).map_err(|e| e.to_string())?;
-        if let Some(prev) = PREV.lock().unwrap().take() {
-            if let Some(s) = prev.server {
-                let _ = key.set_value("ProxyServer", &s);
-            }
-            if let Some(o) = prev.override_list {
-                let _ = key.set_value("ProxyOverride", &o);
-            }
-        }
+        snapshot.restore(&key).map_err(|e| e.to_string())?;
+        *prev = None;
         refresh();
         Ok(())
     }

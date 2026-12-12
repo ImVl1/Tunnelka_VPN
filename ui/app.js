@@ -62,6 +62,7 @@ async function reload() {
   const state = await invoke("get_state");
   if (version !== settingsVersion) state.settings = data.settings;
   data = state;
+  pruneServerCaches();
   if (!activeSub || !data.subscriptions.some((s) => s.id === activeSub)) {
     activeSub = selectedSubId() ?? data.subscriptions[0]?.id ?? null;
   }
@@ -279,12 +280,20 @@ async function poll() {
   polling = true;
   try {
     status = await invoke("status");
+    if (data && !status.busy && status.selected !== data.selected) {
+      // Автопереключение или фоновое обновление могло заменить и список серверов.
+      if (activeSub === selectedSubId()) activeSub = null;
+      liveLatency = null;
+      delayTick = 0;
+      await reload();
+    }
     if (status.running && !status.paused) {
       lastUptime = duration(Math.max(0, Math.floor(Date.now() / 1000) - status.started_at));
       if (!status.busy && !status.checking && !delayProbing && (liveLatency === null || ++delayTick % 15 === 0)) {
         delayProbing = true;
+        const selected = status.selected;
         invoke("current_delay")
-          .then((ms) => { if (ms > 0) { liveLatency = ms; if (view === "home") renderHome(); } })
+          .then((ms) => { if (ms > 0 && status?.selected === selected && status.running && !status.paused) { liveLatency = ms; if (view === "home") renderHome(); } })
           .catch(() => {})
           .finally(() => { delayProbing = false; });
       }
@@ -378,6 +387,21 @@ const serverIpsFor = (s) => serverIps.get(s.id)?.list ?? [];
 const findServer = (id) => data?.subscriptions.flatMap((x) => x.servers).find((x) => x.id === id);
 const rerenderServers = () => (view === "servers" ? renderServers() : renderHomeServers());
 
+function pruneServerCaches() {
+  const current = new Map(data.subscriptions.flatMap(sub => sub.servers.map(s => [s.id, s])));
+  for (const [id, cached] of serverIps) {
+    const server = current.get(id);
+    if (!server || cached.sig !== serverSig(server)) serverIps.delete(id);
+  }
+  for (const key of Object.keys(ipPings)) {
+    if (!serverIps.has(key.split("|", 1)[0])) delete ipPings[key];
+  }
+  for (const id of Object.keys(pings)) {
+    if (!current.has(id)) delete pings[id];
+  }
+  if (!current.has(openIpMenu)) openIpMenu = addingIpFor = null;
+}
+
 function serverSig(s) {
   return `${s.address}|${(s.extra_addresses ?? []).join(",")}|${(s.auto_addresses ?? []).join(",")}`;
 }
@@ -391,6 +415,8 @@ async function ensureServerIps(s) {
   ipsBusy.add(s.id);
   try {
     const list = (await invoke("server_ips", { id: s.id })) ?? [];
+    const current = findServer(s.id);
+    if (!current || serverSig(current) !== sig) return false;
     const prevJson = JSON.stringify(cached?.list ?? []);
     serverIps.set(s.id, { sig, list });
     return prevJson !== JSON.stringify(list);
@@ -446,9 +472,10 @@ async function pingServerIps(id) {
     if (key in ipPings || ipsBusy.has(key)) continue;
     if (udp) { ipPings[key] = -1; paintIpPings(); continue; }
     ipsBusy.add(key);
+    const cached = serverIps.get(id);
     invoke("ping_ip", { host: ip, port: s.port })
-      .then((ms) => { ipPings[key] = ms ?? 0; })
-      .catch(() => { ipPings[key] = 0; })
+      .catch(() => 0)
+      .then((ms) => { if (serverIps.get(id) === cached) ipPings[key] = ms ?? 0; })
       .finally(() => { ipsBusy.delete(key); paintIpPings(); });
   }
 }
@@ -688,13 +715,21 @@ function renderServers() {
     for (const s of matches) rows.push(serverBlockHtml(s, group));
   }
   $("#server-list").innerHTML = rows.join("") || `<div class="empty">${!sub ? "Добавьте ссылку на подписку из бота или личного кабинета вашего VPN — серверы появятся здесь." : query ? "Серверы не найдены" : "В подписке нет серверов"}</div>`;
-  $$("#server-list [data-del]").forEach((b) => (b.onclick = async () => { await call("remove_server", { id: b.dataset.del }); await reload(); }));
+  $$("#server-list [data-del]").forEach((b) => (b.onclick = async () => {
+    try { await call("remove_server", { id: b.dataset.del }); } finally { await reload(); }
+  }));
   if (addingIpFor) wireIpAddInput();
 }
 
 // Проверка пинга: результаты появляются по мере готовности.
 let pingRunning = false;
 let pingBusy = new Set();
+function mergePings(results) {
+  const ids = new Set(data.subscriptions.flatMap(sub => sub.servers.map(s => s.id)));
+  for (const [id, value] of Object.entries(results)) {
+    if (ids.has(id)) pings[id] = value;
+  }
+}
 async function runPing(subId) {
   if (pingRunning) return;
   pingRunning = true;
@@ -703,10 +738,10 @@ async function runPing(subId) {
   for (const id of pingBusy) delete pings[id];
   if (view === "servers") renderServers();
   const timer = setInterval(async () => {
-    try { Object.assign(pings, await invoke("ping_progress")); paintPings(); } catch { /* */ }
+    try { mergePings(await invoke("ping_progress")); paintPings(); } catch { /* */ }
   }, 400);
   try {
-    Object.assign(pings, await call("ping", { subId }));
+    mergePings(await call("ping", { subId }));
   } finally {
     clearInterval(timer);
     pingRunning = false;
@@ -819,9 +854,10 @@ function openSubMenu(sub) {
     if (act === "delete") {
       const yes = await ask({ title: `Удалить «${sub.name}»?`, text: "Серверы этой подписки пропадут из списка. Её можно будет добавить снова по ссылке.", ok: "Удалить", danger: true });
       if (!yes) return;
-      await call("remove_subscription", { id: sub.id }, "Удалено");
-      activeSub = null;
-      await reload();
+      try {
+        await call("remove_subscription", { id: sub.id }, "Удалено");
+        activeSub = null;
+      } finally { await reload(); }
     }
   }));
   menu.showModal();

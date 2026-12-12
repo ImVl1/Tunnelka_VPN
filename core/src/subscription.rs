@@ -21,6 +21,17 @@ pub struct Fetched {
     pub servers: Vec<Server>,
 }
 
+impl Fetched {
+    /// Не подменяем рабочую подписку списком одних диагностических записей.
+    pub fn require_usable(&self) -> Result<(), String> {
+        if self.servers.iter().any(Server::usable) {
+            Ok(())
+        } else {
+            Err("не найдено ни одного поддерживаемого сервера".into())
+        }
+    }
+}
+
 /// Значения заголовков вида `base64:...` декодируются.
 fn header_text(v: &str) -> String {
     let v = v.trim();
@@ -287,9 +298,7 @@ pub async fn fetch(
     }
     let body = String::from_utf8_lossy(&buf).into_owned();
     parse_body_into(&mut f, &body, seed);
-    if f.servers.is_empty() {
-        return Err("в подписке не найдено ни одного сервера".into());
-    }
+    f.require_usable()?;
     Ok(f)
 }
 
@@ -495,6 +504,16 @@ mod tests {
         let f = parse_body(&body, "x");
         assert_eq!(f.servers.len(), 2, "дубликаты должны отбрасываться");
         assert_eq!(f.title.as_deref(), Some("Мой ВПН"));
+    }
+
+    #[test]
+    fn require_at_least_one_supported_server() {
+        let unsupported = "unknown://test.invalid:1234";
+        assert!(parse_body("", "test").require_usable().is_err());
+        assert!(parse_body(unsupported, "test").require_usable().is_err());
+        let mixed = parse_body(&format!("{unsupported}\ntrojan://p@test.invalid:443"), "test");
+        assert_eq!(mixed.servers.len(), 2);
+        assert!(mixed.require_usable().is_ok());
     }
 
     #[test]
