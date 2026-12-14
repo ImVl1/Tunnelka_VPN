@@ -201,7 +201,9 @@ body.on #power:not(:disabled):hover { background: var(--error); color: var(--on-
   transition: background-color .1s ease-out, color .1s ease-out;
 }
 .chip-btn:hover { background: var(--surface-highest); color: var(--on-surface); }
-.chip-btn.active { color: var(--primary); }
+.chip-btn.active { color: var(--primary); border-color: var(--primary); }
+#home-auto { min-height: 34px; text-wrap: balance; }
+#home-ping { flex-shrink: 0; }
 
 /* сегментированный переключатель */
 .seg {
@@ -243,6 +245,8 @@ input.switch:disabled { opacity: .45; cursor: not-allowed; }
 .badge.state.on i, body.on #state-pill i { background: var(--success); }
 body.busy #state-pill i { background: var(--primary); animation: blink 1s ease-in-out infinite; }
 body.paused #state-pill i { background: var(--primary); }
+body.on.protection-warning #state-pill { background: var(--surface-highest); color: var(--error); }
+body.on.protection-warning #state-pill i { background: var(--error); }
 .badge.proto, .badge.tag {
   background: var(--surface-high); border: 1px solid var(--outline-variant); color: var(--tertiary);
   font: 400 11px/16px var(--f-mono); max-width: 100%; overflow: hidden; text-overflow: ellipsis;
@@ -310,6 +314,10 @@ input[type="search"]::-webkit-search-cancel-button {
   display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--g-lg);
   padding-top: var(--g-lg); border-top: 1px solid var(--outline-variant);
 }
+.connection-metrics {
+  display: grid; grid-column: span 2; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--g-sm) var(--g-lg); align-content: start; min-width: 0;
+}
 .metric { display: flex; flex-direction: column; gap: var(--g-xs); min-width: 0; }
 .metric b { font-weight: 400; font-size: 13px; line-height: 18px; color: var(--on-surface); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .metric b.big-num { font-size: 18px; line-height: 24px; }
@@ -324,18 +332,20 @@ input[type="search"]::-webkit-search-cancel-button {
   background: var(--surface-low); border: 1px solid var(--outline-variant); font-size: 12px; line-height: 18px;
 }
 .telemetry .toggle-row span { min-width: 0; }
-body.p-android .telemetry { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 
 .exit-info {
-  align-self: flex-start; padding: 6px 14px; border-radius: 999px; font-size: 11px; line-height: 16px;
-  background: var(--surface-container); border: 1px solid var(--outline-variant); color: var(--on-surface-variant);
+  grid-column: 1 / -1; justify-self: start; max-width: 100%; overflow-wrap: anywhere;
+  padding: 5px 12px; border-radius: var(--r-lg); font-size: 11px; line-height: 16px;
+  background: var(--surface-low); border: 1px solid var(--outline-variant); color: var(--on-surface-variant);
 }
 .notice {
   padding: var(--g-md) var(--g-lg); border-radius: var(--r-md); font-size: 12px; line-height: 18px;
   background: var(--surface-low); border: 1px solid var(--outline-variant); border-left: 3px solid var(--primary); color: var(--on-surface-variant);
 }
+.notice.warning { border-left-color: var(--error); color: var(--error); }
+#firewall-status.warning, #home-firewall.warning { color: var(--error); }
 /* сообщения под карточкой не должны раздувать промежутки */
-#view-home > .exit-info, #view-home > .notice, #view-home > #home-actions { margin-top: calc(var(--g-sm) - var(--g-xl)); }
+#view-home > .notice, #view-home > #home-actions { margin-top: calc(var(--g-sm) - var(--g-xl)); }
 .quick-slot:empty { display: none; }
 
 /* ---------- список серверов ---------- */
@@ -684,7 +694,8 @@ body.p-android .settings-section.android-only { flex-direction: column; }
   #state-sub { font-size: 11px; line-height: 16px; }
   .hero-actions { width: 100%; align-items: stretch; }
   #power { width: 100%; padding: 12px 20px; }
-  .telemetry, body.p-android .telemetry { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--g-sm); padding-top: var(--g-md); }
+  .telemetry { display: block; padding-top: var(--g-md); }
+  .connection-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--g-sm); }
   .t-desk { display: none; }
   .t-mob { display: flex; }
   .quick-slot .quick-controls {
@@ -694,7 +705,7 @@ body.p-android .settings-section.android-only { flex-direction: column; }
   .quick-slot .toggle-row { display: flex; align-items: center; justify-content: space-between; gap: var(--g-md); cursor: pointer; }
   .quick-slot .toggle-row + .toggle-row:not(.desktop-only) { padding-top: var(--g-md); border-top: 1px solid var(--outline-variant); }
   body.p-android .quick-slot .desktop-only + .toggle-row { padding-top: 0; border-top: 0; }
-  #view-home > .exit-info, #view-home > .notice, #view-home > #home-actions { margin-top: calc(var(--g-sm) - var(--g-lg)); }
+  #view-home > .notice, #view-home > #home-actions { margin-top: calc(var(--g-sm) - var(--g-lg)); }
 
   .servers-block { gap: var(--g-md); }
   .servers-block h2 { font-size: 18px; line-height: 24px; }

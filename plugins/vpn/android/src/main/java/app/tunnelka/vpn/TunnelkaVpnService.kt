@@ -74,6 +74,10 @@ class TunnelkaVpnService : VpnService() {
             private set
 
         @Volatile
+        var sharingPort: Int = 0
+            private set
+
+        @Volatile
         private var hevRunning = false
 
         @Volatile
@@ -219,6 +223,7 @@ class TunnelkaVpnService : VpnService() {
 
     private fun startCores(p: JSONObject) {
         val workDir = File(p.getString("workDir"))
+        val lanPort = LanSharing.prepare(this, File(workDir, "config.json"))
         val log = File(p.getString("log"))
         // Журнал ядер начинается заново при каждом подключении.
         log.writeText("")
@@ -252,6 +257,7 @@ class TunnelkaVpnService : VpnService() {
             if (System.currentTimeMillis() > deadline) error("ядро не ответило за 10 секунд")
             Thread.sleep(50)
         }
+        sharingPort = lanPort
     }
 
     /** Вывод ядра дописывается в журнал (его показывает приложение). */
@@ -425,6 +431,12 @@ class TunnelkaVpnService : VpnService() {
         } catch (_: Exception) {
         }
         tun = null
+        stopCores()
+        startedAt = 0
+    }
+
+    private fun stopCores() {
+        sharingPort = 0
         for (p in procs) {
             try {
                 p.destroy()
@@ -442,7 +454,6 @@ class TunnelkaVpnService : VpnService() {
             }
         }
         procs.clear()
-        startedAt = 0
     }
 
     private fun pause() {
@@ -474,6 +485,26 @@ class TunnelkaVpnService : VpnService() {
                 while (!Thread.currentThread().isInterrupted) {
                     Thread.sleep(2000)
                     if (state != State.RUNNING) continue
+                    if (sharingPort != 0 && !LanSharing.allowed(this)) {
+                        // Оставляем интерфейс VPN поднятым при смене локальной сети.
+                        val owner = Thread.currentThread()
+                        worker.execute {
+                            if (watchdog === owner && state == State.RUNNING) {
+                                monitor?.interrupt()
+                                stopCores()
+                                try {
+                                    startCores(requireNotNull(profile))
+                                    startWatchdog()
+                                    startMonitor()
+                                    updateUi()
+                                } catch (e: Exception) {
+                                    Log.e(TAG, "restart without sharing", e)
+                                    start()
+                                }
+                            }
+                        }
+                        return@Thread
+                    }
                     val ok = procs.all { isAlive(it) } && TProxyService.TProxyIsRunning()
                     if (ok) {
                         if (System.currentTimeMillis() - since > 60_000) restarts = 0
@@ -814,7 +845,7 @@ class TunnelkaVpnService : VpnService() {
         val server = p?.optString("server")?.takeIf { it.isNotBlank() }
 
         val title = when (state) {
-            State.RUNNING -> "Подключено"
+            State.RUNNING -> if (sharingPort != 0) "VPN · раздача без пароля, порт $sharingPort" else "Подключено"
             State.PAUSED -> "Пауза"
             else -> "Подключение…"
         }

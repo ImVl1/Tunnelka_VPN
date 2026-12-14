@@ -797,15 +797,14 @@ pub fn build(input: &BuildInput) -> Result<Built, String> {
         }
         inbounds.push(m);
     }
-    // Раздача VPN через точку доступа (Android): прокси для устройств,
-    // подключённых к телефону. Без пароля — прокси в настройках Wi-Fi пароль не
-    // поддерживают; чужие (не из локальной сети) подключения отклоняются ниже.
+    // Шаблон для Android. Перед запуском LanSharing подставляет подтверждённые
+    // адреса или убирает вход. Пока адрес не выбран, слушать можно только loopback.
     let lan = android && st.allow_lan && st.lan_port >= 1024;
     if lan {
         inbounds.push(json!({
             "type": "mixed",
             "tag": "lan-in",
-            "listen": "0.0.0.0",
+            "listen": "127.0.0.1",
             "listen_port": st.lan_port
         }));
     }
@@ -1193,6 +1192,9 @@ mod tests {
         r.mixed_auth = true;
         let cfg = build(&input(&st, &servers, &servers[0].id, &r)).unwrap().singbox;
         assert_eq!(cfg["route"]["final"], "direct");
+        let listener = cfg["inbounds"].as_array().unwrap().iter().find(|i| i["tag"] == "mixed-in").unwrap();
+        assert_eq!(listener["listen"], "127.0.0.1");
+        assert_eq!(listener["users"][0]["password"], r.socks_pass);
         let rules = cfg["route"]["rules"].as_array().unwrap();
         assert!(rules.iter().any(|r| r["inbound"][0] == "mixed-in" && r["outbound"] == TAG_PROXY));
         st.mode = Mode::Proxy;
@@ -1214,6 +1216,7 @@ mod tests {
         assert_eq!(cfg["dns"]["final"], "dns-direct");
         assert_eq!(cfg["inbounds"][0]["type"], "mixed");
         assert_eq!(cfg["inbounds"][0]["listen_port"], 45000);
+        assert_eq!(cfg["inbounds"][0]["listen"], "127.0.0.1");
         assert!(cfg["inbounds"][0].get("users").is_none());
     }
 
@@ -1309,9 +1312,17 @@ mod tests {
         let cfg = build(&inp).unwrap().singbox;
         let lan = cfg["inbounds"].as_array().unwrap().iter().find(|i| i["tag"] == "lan-in").unwrap().clone();
         assert_eq!(lan["listen_port"], 2080);
+        assert_eq!(lan["listen"], "127.0.0.1");
         assert!(lan.get("users").is_none());
         assert_eq!(cfg["route"]["rules"][0]["inbound"][0], "lan-in");
         assert_eq!(cfg["route"]["rules"][0]["source_ip_is_private"], false);
+        assert_eq!(cfg["route"]["rules"][0]["action"], "reject");
+        st.allow_lan = false;
+        let mut inp = input(&st, &s, "auto", &r);
+        inp.platform = Platform::Android;
+        inp.mode = Mode::Proxy;
+        let cfg = build(&inp).unwrap().singbox;
+        assert!(!cfg.to_string().contains("lan-in"));
     }
 
     #[test]

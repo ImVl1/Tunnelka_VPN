@@ -311,7 +311,7 @@ pub struct Settings {
     pub dns_direct: String,
     #[serde(default)]
     pub ipv6: bool,
-    /// Раздавать VPN устройствам в локальной сети (прокси с логином и паролем).
+    /// Раздавать VPN в подтверждённых локальных сетях Android без пароля.
     #[serde(default)]
     pub allow_lan: bool,
     #[serde(default = "p_lan")]
@@ -377,13 +377,12 @@ impl Default for Settings {
     }
 }
 
-/// Параметры одного запуска ядра: случайные порты и пароли, которые
-/// меняются при каждом подключении.
+/// Параметры запуска ядра. На Android сохранённый профиль можно использовать повторно.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Runtime {
     /// Локальный прокси (0 — не нужен).
     pub mixed_port: u16,
-    /// Требовать логин/пароль на локальном прокси (Android).
+    /// Требовать логин/пароль на служебном прокси (Android и Windows TUN).
     pub mixed_auth: bool,
     pub clash_port: u16,
     pub secret: String,

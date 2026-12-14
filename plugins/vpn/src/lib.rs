@@ -43,6 +43,8 @@ pub struct VpnState {
     #[serde(default)]
     pub started_at: u64,
     #[serde(default)]
+    pub sharing_port: u16,
+    #[serde(default)]
     pub error: Option<String>,
 }
 
@@ -266,6 +268,16 @@ pub fn lan_addresses() -> Vec<LanAddress> {
     }
     #[cfg(not(target_os = "android"))]
     Vec::new()
+}
+
+pub fn approve_sharing() -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let _: serde_json::Value = imp::call("approveSharing", ())?;
+        return Ok(());
+    }
+    #[cfg(not(target_os = "android"))]
+    Err("только для Android".into())
 }
 
 /// Открывает настройки уведомлений приложения.

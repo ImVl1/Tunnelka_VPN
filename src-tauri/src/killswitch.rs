@@ -1,6 +1,5 @@
-//! Kill switch для Windows: пока VPN включён, брандмауэр Windows запрещает любые
-//! исходящие соединения, кроме трафика через TUN, самих ядер, локальной сети и
-//! loopback. Если ядро упадёт, программы не смогут выйти в интернет напрямую.
+//! Kill switch для Windows запрашивает блокировку исходящих соединений по
+//! умолчанию. Другие разрешающие правила Windows продолжают действовать.
 //!
 //! Работает через политику брандмауэра «блокировать исходящие по умолчанию» и
 //! разрешающие правила в группе «Tunnelka Kill Switch». Исходная политика
@@ -16,8 +15,87 @@ fn state_file(data: &Path) -> PathBuf {
     data.join("killswitch.json")
 }
 
-pub fn is_active(data: &Path) -> bool {
+pub fn has_snapshot(data: &Path) -> bool {
     state_file(data).exists()
+}
+
+/// Маркер нужен для восстановления. Текущее состояние проверяем отдельно.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub enum Protection {
+    Off,
+    Unverified,
+    Failed,
+    Partial,
+    Active,
+}
+
+pub fn protection(
+    snapshot: bool,
+    requested_while_running: bool,
+    busy: bool,
+    activation_failed: bool,
+) -> Protection {
+    if busy && (snapshot || requested_while_running) {
+        return Protection::Unverified;
+    }
+    if activation_failed && (snapshot || requested_while_running) {
+        return Protection::Failed;
+    }
+    if !snapshot {
+        return if requested_while_running { Protection::Failed } else { Protection::Off };
+    }
+    #[cfg(windows)]
+    if let Ok((current, covered)) = firewall_profiles() {
+        return coverage(current, covered);
+    }
+    Protection::Unverified
+}
+
+#[cfg(any(windows, test))]
+fn coverage(current: i32, covered: i32) -> Protection {
+    // Биты Domain, Private, Public. Неизвестный профиль не считаем защищённым.
+    if current == 0 || current & !7 != 0 {
+        Protection::Unverified
+    } else if current & covered == 0 {
+        Protection::Failed
+    } else if covered != 7 {
+        Protection::Partial
+    } else {
+        Protection::Active
+    }
+}
+
+/// Лёгкая проверка при опросе статуса, без запуска PowerShell и изменения правил.
+#[cfg(windows)]
+fn firewall_profiles() -> windows::core::Result<(i32, i32)> {
+    use windows::Win32::NetworkManagement::WindowsFirewall::*;
+    use windows::Win32::System::Com::*;
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() };
+        }
+    }
+    // COM-объект живёт на вызвавшем потоке и освобождается до CoUninitialize.
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+        let _apartment = Apartment;
+        let policy: INetFwPolicy2 = CoCreateInstance(&NetFwPolicy2, None, CLSCTX_INPROC_SERVER)?;
+        let current = policy.CurrentProfileTypes()?;
+        let mut covered = 0;
+        let group = windows::core::BSTR::from(GROUP);
+        for profile in [NET_FW_PROFILE2_DOMAIN, NET_FW_PROFILE2_PRIVATE, NET_FW_PROFILE2_PUBLIC] {
+            if policy.get_FirewallEnabled(profile)?.as_bool()
+                && policy.get_DefaultOutboundAction(profile)? == NET_FW_ACTION_BLOCK
+                && policy.IsRuleGroupEnabled(profile.0, &group)?.as_bool()
+            {
+                covered |= profile.0;
+            }
+        }
+        Ok((current, covered))
+    }
 }
 
 /// Экранирование строки для PowerShell в одинарных кавычках.
@@ -153,7 +231,7 @@ pub fn enable(data: &Path, programs: &[PathBuf], tun_cidrs: &[&str]) -> Result<V
     if !state.exists() {
         script += "$step='сохранение настроек брандмауэра'\n";
         script += &format!(
-            "Get-NetFirewallProfile | Select-Object Name,@{{n='Out';e={{$_.DefaultOutboundAction.ToString()}}}},@{{n='On';e={{[bool]$_.Enabled}}}} | ConvertTo-Json | Set-Content -Encoding UTF8 -Path {}\n",
+            "Get-NetFirewallProfile | Select-Object Name,@{{n='Out';e={{$_.DefaultOutboundAction.ToString()}}}},@{{n='On';e={{[bool]$_.Enabled}}}} | ConvertTo-Json | Set-Content -Encoding UTF8 -LiteralPath {}\n",
             ps_quote(&state.to_string_lossy())
         );
     }
@@ -197,7 +275,7 @@ pub fn enable(data: &Path, programs: &[PathBuf], tun_cidrs: &[&str]) -> Result<V
     // Профили, где брандмауэр выключен: там блокировка не сработает.
     script += "Get-NetFirewallProfile | Where-Object { -not $_.Enabled } | ForEach-Object { $_.Name }\n";
     let out = run_ps(&script);
-    if out.is_err() {
+    if out.is_err() && state.exists() {
         let _ = disable(data);
     }
     Ok(out?
@@ -211,25 +289,21 @@ pub fn enable(data: &Path, programs: &[PathBuf], tun_cidrs: &[&str]) -> Result<V
 #[cfg(windows)]
 pub fn disable(data: &Path) -> Result<(), String> {
     let state = state_file(data);
-    let mut script = String::from("$ErrorActionPreference='Continue'\n");
-    script += "$step='снятие блокировки'\n";
-    script += &format!(
-        "Get-NetFirewallRule -Group {} -ErrorAction SilentlyContinue | Remove-NetFirewallRule\n",
+    if !state.exists() {
+        return Ok(());
+    }
+    // Не удаляем снимок при ошибке восстановления. Можно повторить снятие блокировки.
+    let script = format!(
+        "$step='снятие блокировки'\n\
+         $s = Get-Content -Raw -LiteralPath {} | ConvertFrom-Json\n\
+         if (-not $s) {{ throw 'нет сохранённой политики' }}\n\
+         foreach ($p in @($s)) {{ Set-NetFirewallProfile -Name $p.Name -DefaultOutboundAction $p.Out }}\n\
+         Get-NetFirewallRule -Group {} -ErrorAction SilentlyContinue | Remove-NetFirewallRule\n",
+        ps_quote(&state.to_string_lossy()),
         ps_quote(GROUP)
     );
-    if state.exists() {
-        script += &format!(
-            "$s = Get-Content -Raw -Path {} | ConvertFrom-Json\n\
-             foreach ($p in @($s)) {{ Set-NetFirewallProfile -Name $p.Name -DefaultOutboundAction $p.Out }}\n",
-            ps_quote(&state.to_string_lossy())
-        );
-    } else {
-        // Состояние потеряно — возвращаем стандартную политику Windows.
-        script += "Set-NetFirewallProfile -All -DefaultOutboundAction NotConfigured\n";
-    }
     run_ps(&script)?;
-    let _ = std::fs::remove_file(&state);
-    Ok(())
+    std::fs::remove_file(&state).map_err(|e| e.to_string())
 }
 
 /// Диагностика: что сейчас в брандмауэре. Строки пишутся в журнал приложения,
@@ -275,6 +349,22 @@ pub fn disable(data: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reports_live_coverage_and_profile_changes() {
+        use super::{coverage, protection, Protection::*};
+        assert_eq!(protection(false, false, false, false), Off);
+        assert_eq!(protection(false, true, true, false), Unverified);
+        assert_eq!(protection(false, true, false, false), Failed);
+        assert_eq!(protection(true, true, false, true), Failed);
+        assert_eq!(coverage(0, 7), Unverified);
+        assert_eq!(coverage(8, 7), Unverified);
+        assert_eq!(coverage(2, 7), Active);
+        assert_eq!(coverage(2, 3), Partial);
+        assert_eq!(coverage(6, 3), Partial);
+        assert_eq!(coverage(4, 3), Failed);
+        assert_eq!(coverage(4, 7), Active);
+    }
+
     #[test]
     fn helpers() {
         assert_eq!(super::network("172.19.0.1/30"), "172.19.0.0/30");

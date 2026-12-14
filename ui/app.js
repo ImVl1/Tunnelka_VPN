@@ -172,7 +172,28 @@ let liveLatency = null;
 let delayTick = 0;
 let delayProbing = false;
 
+function renderProtection() {
+  const summary = protectionSummary(status, data?.settings);
+  const setText = (selector, value) => {
+    const el = $(selector);
+    if (el.textContent !== value) el.textContent = value;
+    return el;
+  };
+  setText("#dns-status", summary.dns);
+  setText("#sharing-status", summary.sharing);
+  setText("#firewall-status", summary.firewall).classList.toggle("warning", summary.warning);
+  const brief = summary.warning ? "Проверьте защиту"
+    : status?.kill_switch_status === "active" ? "Политика активна" : "";
+  setText("#home-firewall", brief).classList.toggle("warning", summary.warning);
+  const note = setText("#protection-notice", summary.message);
+  note.hidden = !summary.message;
+  note.classList.toggle("warning", summary.warning);
+  return summary;
+}
+
 function renderHome() {
+  const protection = renderProtection();
+  document.body.classList.toggle("protection-warning", protection.warning);
   const on = !!status?.running;
   const busy = !!status?.busy;
   const paused = !!status?.paused;
@@ -182,7 +203,7 @@ function renderHome() {
   $("#power").disabled = busy;
   $("#power span").textContent = busy ? "Подключение…" : paused ? "Продолжить" : on ? "Отключить" : "Подключить";
   $("#state-pill-text").textContent = busy ? "Подключение" : paused ? "VPN на паузе"
-    : on ? (status.checking ? "Проверяю соединение…" : "Защищено") : "Не подключено";
+    : on ? (status.checking ? "Проверяю соединение…" : "Подключено") : "Не подключено";
   const sub = $("#state-sub");
   sub.classList.remove("error");
   if (!status?.core_found) {
@@ -194,14 +215,13 @@ function renderHome() {
   } else if (status?.last_error && !on && !busy) {
     sub.textContent = status.last_error;
     sub.classList.add("error");
-  } else if (!on && !busy && status?.kill_switch_active) {
-    sub.textContent = "Интернет заблокирован kill switch. Подключитесь или нажмите «Разблокировать интернет»";
+  } else if (!on && !busy && status?.kill_switch_can_restore) {
+    sub.textContent = "Сохранена политика kill switch. Подключитесь или нажмите «Разблокировать интернет»";
     sub.classList.add("error");
   } else if (paused) {
     sub.textContent = "Трафик идёт напрямую";
   } else if (on) {
-    sub.textContent = (isAndroid() ? "Трафик телефона идёт через VPN"
-      : status.mode === "tun" ? "Весь трафик компьютера идёт через VPN" : `Системный прокси 127.0.0.1:${status.mixed_port}`)
+    sub.textContent = protection.traffic
       + (lastUptime ? ` · ${lastUptime}` : "");
   } else if (busy) {
     sub.textContent = "Запускаю ядро и проверяю сервер";
@@ -214,7 +234,7 @@ function renderHome() {
   const notice = $("#notice");
   notice.hidden = !(on && status?.notice);
   notice.textContent = status?.notice ?? "";
-  $("#unblock").hidden = on || !status?.kill_switch_active;
+  $("#unblock").hidden = on || busy || !status?.kill_switch_can_restore;
   $("#current-name").textContent = status?.selected_name ?? "Не выбран — добавьте подписку";
   if (!data) return;
   $("#home-kill").checked = settingsEdits.kill_switch ?? data.settings.kill_switch;
@@ -246,7 +266,7 @@ function renderHome() {
   lat.className = `mono big-num ${lp?.cls ?? ""}`.trim();
   if (!on || paused) $("#down").textContent = $("#up").textContent = $("#throughput").textContent = "—";
   $("#quota").textContent = quotaText || "—";
-  const mode = settingsEdits.mode ?? data?.settings.mode ?? "tun";
+  const mode = settingsEdits.mode ?? (on ? status.mode : data?.settings.mode) ?? "tun";
   $$("[data-mode]").forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
   renderSideOnly();
 }
@@ -265,7 +285,8 @@ $("#power").onclick = async () => {
 };
 
 $("#unblock").onclick = async () => {
-  status = await call("unblock", undefined, "Интернет разблокирован");
+  status = await call("unblock");
+  if (status.kill_switch_can_restore) toast("Не удалось восстановить настройки брандмауэра", true);
   renderHome();
 };
 
@@ -279,7 +300,16 @@ async function poll() {
   if (polling) return;
   polling = true;
   try {
-    status = await invoke("status");
+    try {
+      status = await invoke("status");
+    } catch (error) {
+      if (status?.kill_switch_requested || status?.kill_switch_can_restore) {
+        status.kill_switch_status = "unverified";
+        if (view === "home") renderHome(); else renderProtection();
+      }
+      throw error;
+    }
+    if (view === "home" || view === "settings") renderProtection();
     if (data && !status.busy && status.selected !== data.selected) {
       // Автопереключение или фоновое обновление могло заменить и список серверов.
       if (activeSub === selectedSubId()) activeSub = null;
@@ -596,8 +626,13 @@ function renderHomeServers() {
     || '<div class="empty">Добавьте подписку, чтобы здесь появились серверы.</div>';
   if (addingIpFor) wireIpAddInput();
   const chip = $("#home-auto");
-  chip.hidden = !(usableCount() > 1);
-  chip.classList.toggle("active", data.selected === "auto+");
+  const autoId = homeAutoId(data.subscriptions);
+  const selected = !!autoId && data.selected === autoId;
+  chip.hidden = !autoId;
+  chip.classList.toggle("active", selected);
+  chip.setAttribute("aria-pressed", String(selected));
+  chip.title = autoId === "auto+" ? "Лучший сервер из всех подписок" : "Лучший сервер подписки";
+  chip.onclick = autoId ? () => pickServer(autoId) : null;
 }
 
 function pingCell(s) {
@@ -613,7 +648,15 @@ function paintPings() {
   });
 }
 
-const usableCount = () => data.subscriptions.filter((s) => s.servers.some((x) => x.outbound || x.xray)).length;
+const usableServer = (server) => server.outbound || server.xray;
+const usableSubscriptions = (subs) => subs.filter(sub => sub.servers.some(usableServer));
+
+function homeAutoId(subs) {
+  const usable = usableSubscriptions(subs);
+  if (usable.length > 1) return "auto+";
+  const [sub] = usable;
+  return sub && sub.servers.filter(usableServer).length > 1 ? `auto:${sub.id}` : null;
+}
 
 function matchingServers(sub, query) {
   const words = query.toLowerCase().trim().split(/\s+/);
@@ -624,7 +667,6 @@ function matchingServers(sub, query) {
 }
 $("#server-search").oninput = () => { renderServers(); refreshServerIps(); };
 $("#ping-btn").onclick = () => { if (activeSub) runPing(activeSub); };
-$("#home-auto").onclick = () => pickServer("auto+");
 
 /** Карточка подписки в сетке .sub-grid. */
 function subCardHtml(sub) {
@@ -673,7 +715,7 @@ function renderServers() {
   const query = $("#server-search").value.trim();
   $("#sub-tabs").hidden = !!query;
   // «Автовыбор+» — поверх всех подписок.
-  $("#auto-all").innerHTML = !query && usableCount() > 1 ? `
+  $("#auto-all").innerHTML = !query && usableSubscriptions(subs).length > 1 ? `
     <div class="tile plus ${data.selected === "auto+" ? "sel" : ""}" data-server="auto+" role="button" tabindex="0">
       <span class="tile-body"><span class="tile-name"><b>Автовыбор+</b></span><small>лучший сервер из всех подписок</small></span>
     </div>` : "";
@@ -701,7 +743,7 @@ function renderServers() {
   const rows = [];
   if (!query && sub) {
     const autoId = `auto:${sub.id}`;
-    const usable = sub.servers.filter((s) => s.outbound || s.xray);
+    const usable = sub.servers.filter(usableServer);
     if (usable.length > 1) {
       rows.push(`
         <div class="tile plus ${data.selected === autoId ? "sel" : ""}" data-server="${esc(autoId)}" role="button" tabindex="0">
@@ -1393,6 +1435,8 @@ function pendingChanges() {
 function rememberChanges() {
   try {
     const pending = pendingChanges();
+    // Включение раздачи требует явного выбора в текущей сети.
+    if (pending.allow_lan) delete pending.allow_lan;
     if (Object.keys(pending).length) localStorage.setItem(pendingKey, JSON.stringify(pending));
     else localStorage.removeItem(pendingKey);
   } catch { /* In-memory autosave still works if storage is unavailable. */ }
@@ -1402,6 +1446,7 @@ function resumeChanges() {
   try {
     const pending = JSON.parse(localStorage.getItem(pendingKey) || "{}");
     for (const [key, value] of Object.entries(pending)) {
+      if (key === "allow_lan" && value) continue;
       if (Object.hasOwn(data.settings, key) && !Object.hasOwn(settingsEdits, key) && !validationError(key, value))
         settingsEdits[key] = value;
     }
@@ -1444,7 +1489,7 @@ async function flushSettings() {
   let succeeded = false;
   try {
     if (Object.keys(changes).some(k => JSON.stringify(next[k]) !== JSON.stringify(data.settings[k]))) {
-      await invoke("save_settings", { settings: next });
+      status = await invoke("save_settings", { settings: next });
       data.settings = next;
       settingsVersion++;
     }
@@ -1456,6 +1501,7 @@ async function flushSettings() {
     succeeded = true;
   } catch (err) {
     saveError = "Ошибка сохранения";
+    if (changes.allow_lan && settingsEdits.allow_lan) delete settingsEdits.allow_lan;
     toast(String(err), true);
     // The backend can persist settings before reporting a restart failure.
     try { await reload(); } catch { /* Keep the draft for a retry. */ }
@@ -1464,6 +1510,7 @@ async function flushSettings() {
     rememberChanges();
     updateSaveStatus();
     if (view === "home") renderHome();
+    if (view === "settings") renderProtection();
     const revised = Object.entries(settingsEdits).some(([k,v]) =>
       !validationError(k,v) && (succeeded || !(k in changes) || changes[k] !== v));
     if (revised && saveTimer === undefined) flushSettings();
@@ -1531,6 +1578,7 @@ $("#order-dialog").onclose = flushSettings;
 $("#s-autoswitch").onchange = (e) => ($("#order-open").disabled = !e.target.checked);
 
 function renderSettings() {
+  renderProtection();
   const s = { ...data.settings, ...settingsEdits };
   updateSaveStatus();
   $("#order-summary").textContent = orderSummary(orderFromSettings());

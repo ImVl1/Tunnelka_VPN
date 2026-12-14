@@ -4264,7 +4264,7 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
 name = "tunnelka"
-version = "1.4.13"
+version = "1.4.14"
 dependencies = [
  "futures",
  "reqwest 0.12.28",
@@ -4279,13 +4279,14 @@ dependencies = [
  "tokio",
  "tunnelka-core",
  "uuid",
+ "windows 0.62.2",
  "windows-sys 0.59.0",
  "winreg 0.55.0",
 ]
 
 [[package]]
 name = "tunnelka-core"
-version = "1.4.13"
+version = "1.4.14"
 dependencies = [
  "base64 0.22.1",
  "percent-encoding",

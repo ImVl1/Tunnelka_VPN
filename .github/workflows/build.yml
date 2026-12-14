@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   test:
@@ -33,6 +33,7 @@ jobs:
       - run: npm run fetch-core
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - run: node --test tests/protection.test.mjs
       - run: cargo test -p tunnelka
       - run: npm run build
       - uses: actions/upload-artifact@v4
@@ -92,6 +93,8 @@ jobs:
           path: dist/*.apk
 
   release:
+    permissions:
+      contents: write
     # Каждое обновление ветки main публикует релиз с номером версии из tauri.conf.json.
     # Если версия не менялась, файлы в релизе заменяются новыми.
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'

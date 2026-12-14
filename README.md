@@ -38,14 +38,15 @@
 - Automatic selection of the lowest-latency server — per subscription, plus "Auto+" across all subscriptions. Switching between servers without dropping the connection.
 - The arrow next to a server opens its address list with per-address latency. Tunnelka discovers a server's other addresses automatically when the provider exposes them; you can also pin a specific IP or add one manually.
 - While the VPN is on, Tunnelka keeps checking the connection. If a server goes down, it switches to a similar working one: same connection type first, then same country (the order is configurable). On Android this works even when the app is closed.
-- "Whitelist internet": all traffic goes through Russian servers, so they keep working when a mobile carrier only allows whitelisted sites.
-- Windows: TUN mode (all traffic on the computer) or system proxy. If your ISP breaks TUN, the app falls back to the system proxy on its own.
-- Android: system VPN for all apps, a Quick Settings tile, Pause and Disconnect buttons in the notification, and Always-on VPN support. The VPN keeps running after the app is swiped away from recents.
+- "Whitelist internet" disables the Russian-site direct rule when using a Russian server. Other routing rules still apply.
+- Windows supports TUN with routing rules and a system proxy for programs that use it. Optional fallback can switch TUN to the proxy when connectivity fails. The home screen shows the active mode.
+- Android supports a system VPN with per-app rules, a Quick Settings tile, Pause and Disconnect buttons in the notification, and Always-on VPN. The VPN keeps running after the app is swiped away from recents.
 
 **Security.**
-- Kill switch (Windows): if the VPN drops unexpectedly, the firewall keeps programs from reaching the internet directly. On Android, use the system "Always-on VPN" and "Block connections without VPN" settings.
-- DNS queries and IPv6 never bypass the tunnel.
-- Local ports are randomized on every connection and protected by a random password, so other programs can't discover or use the proxy.
+- The Windows kill switch requests a default outbound block. Firewall exceptions still apply. The app checks current profiles separately from your preference and warns when coverage is incomplete or unverified. The VPN can stay connected if activation fails. A saved block can persist after disconnect until you reconnect or choose Unblock. On Android, use the system Always-on VPN and Block connections without VPN settings.
+- DNS follows the routing policy. Excluded traffic, some Windows system queries and lookups needed to reach VPN servers or resolvers can use direct DNS. Turning IPv6 off rejects IPv6 traffic handled by the core. Programs that ignore the system proxy can use their own network and DNS settings.
+- The internal proxy for Windows TUN and Android uses a random loopback port and credentials. Windows system proxy mode, including fallback, uses loopback without a password for compatibility. Other local programs can use it. Port 0 selects a random port. You can also set a fixed port.
+- Android sharing is opt-in and uses a separate proxy without a password. Enable the hotspot or USB tethering first. Share only on trusted networks. The listener uses the approved local IPv4 addresses and rejects non-private sources. When a local network change is detected or the app process restarts, toggle sharing off and on to approve the current networks again.
 
 **Convenience.** Tray icon, start with Windows and connect on launch (both off by default), and a log viewer. On Android, the VPN can be shared with devices connected to the phone's hotspot or USB tethering (they set the phone as a proxy in their Wi-Fi settings; the same site rules apply).
 

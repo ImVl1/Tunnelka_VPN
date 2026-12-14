@@ -137,6 +137,7 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
         r.put("state", TunnelkaVpnService.state.name.lowercase())
         r.put("running", TunnelkaVpnService.alive())
         r.put("startedAt", TunnelkaVpnService.startedAt)
+        r.put("sharingPort", TunnelkaVpnService.sharingPort)
         TunnelkaVpnService.profilePath(activity)?.let { r.put("profile", it) }
         TunnelkaVpnService.lastError?.let { r.put("error", it) }
         invoke.resolve(r)
@@ -299,6 +300,12 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    @Command
+    fun approveSharing(invoke: Invoke) {
+        if (LanSharing.approve(activity)) invoke.resolve(JSObject())
+        else invoke.reject("Сначала включите точку доступа или USB-модем")
+    }
+
     /**
      * Адреса телефона в локальных сетях (точка доступа, USB-модем) — их
      * подключённые устройства указывают как адрес прокси.
@@ -307,18 +314,11 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
     fun lanAddresses(invoke: Invoke) {
         val list = JSArray()
         try {
-            for (ni in java.util.Collections.list(java.net.NetworkInterface.getNetworkInterfaces())) {
-                // Мобильный интернет (rmnet, ccmni) и служебные интерфейсы — не локальная сеть.
-                val n = ni.name
-                if (!ni.isUp || ni.isLoopback || listOf("tun", "rmnet", "ccmni", "dummy", "clat", "v4-", "ipsec", "p2p").any { n.startsWith(it) }) continue
-                for (a in java.util.Collections.list(ni.inetAddresses)) {
-                    if (a is java.net.Inet4Address && a.isSiteLocalAddress) {
-                        val o = JSObject()
-                        o.put("name", ni.name)
-                        o.put("ip", a.hostAddress)
-                        list.put(o)
-                    }
-                }
+            for (address in LanSharing.addresses()) {
+                val o = JSObject()
+                o.put("name", address.name)
+                o.put("ip", address.ip)
+                list.put(o)
             }
         } catch (_: Exception) {
         }

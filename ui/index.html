@@ -82,13 +82,16 @@
         </div>
 
         <div class="telemetry" id="telemetry">
-          <div class="metric t-desk"><span class="label">Задержка</span><b class="mono big-num" id="latency">—</b></div>
-          <div class="metric t-desk"><span class="label">Скорость (↓ / ↑)</span><b class="mono" id="throughput">—</b></div>
-          <div class="metric t-mob"><span class="label">Загрузка</span><b class="mono" id="down">—</b></div>
-          <div class="metric t-mob"><span class="label">Отдача</span><b class="mono" id="up">—</b></div>
-          <div class="metric t-mob"><span class="label">Трафик</span><b class="mono" id="quota">—</b></div>
+          <div class="connection-metrics">
+            <div class="metric t-desk"><span class="label">Задержка</span><b class="mono big-num" id="latency">—</b></div>
+            <div class="metric t-desk"><span class="label">Скорость (↓ / ↑)</span><b class="mono" id="throughput">—</b></div>
+            <div class="metric t-mob"><span class="label">Загрузка</span><b class="mono" id="down">—</b></div>
+            <div class="metric t-mob"><span class="label">Отдача</span><b class="mono" id="up">—</b></div>
+            <div class="metric t-mob"><span class="label">Трафик</span><b class="mono" id="quota">—</b></div>
+            <p id="exit-info" class="exit-info mono" hidden></p>
+          </div>
           <div class="quick-controls" id="quick-controls">
-            <label class="toggle-row desktop-only"><span>Kill switch</span><input type="checkbox" class="switch" id="home-kill" /></label>
+            <label class="toggle-row desktop-only"><span>Kill switch<small id="home-firewall"></small></span><input type="checkbox" class="switch" id="home-kill" /></label>
             <label class="toggle-row"><span>Российские сайты напрямую</span><input type="checkbox" class="switch" id="home-ru" /></label>
             <label class="toggle-row android-only"><span>Раздача через точку доступа</span><input type="checkbox" class="switch" id="home-lan" /></label>
           </div>
@@ -97,7 +100,7 @@
 
       <div class="quick-slot" id="quick-slot"></div>
 
-      <p id="exit-info" class="exit-info mono" hidden></p>
+      <p id="protection-notice" class="notice" role="status" hidden></p>
       <p id="notice" class="notice" hidden></p>
       <div class="row" id="home-actions">
         <button class="btn danger" id="unblock" hidden>Разблокировать интернет</button>
@@ -105,11 +108,11 @@
 
       <section class="servers-block" aria-labelledby="home-servers-title">
         <header class="section-head">
-          <div class="section-title">
-            <h2 id="home-servers-title">Серверы</h2>
+          <h2 id="home-servers-title">Серверы</h2>
+          <div class="head-actions">
             <button class="chip-btn" id="home-auto" hidden>Автовыбор · наименьший пинг</button>
+            <button class="btn small" id="home-ping" aria-label="Проверить пинг"><i class="symbol" aria-hidden="true">speed</i><span>Проверить пинг</span></button>
           </div>
-          <button class="btn small" id="home-ping"><i class="symbol" aria-hidden="true">speed</i><span>Проверить пинг</span></button>
         </header>
         <div class="tile-grid" id="home-server-list"></div>
       </section>
@@ -203,7 +206,7 @@
       <section class="settings-section" aria-labelledby="sec-security">
         <h2 id="sec-security">Защита</h2>
         <div class="toggle-grid desktop-only">
-          <label class="toggle-card"><span><b>Kill switch</b><small>Брандмауэр Windows блокирует интернет мимо VPN, если туннель оборвётся или приложение закроется.</small></span><input type="checkbox" class="switch" id="s-killswitch" /></label>
+          <label class="toggle-card"><span><b>Kill switch</b><small>Запрашивать блокировку исходящих соединений по умолчанию. Правила брандмауэра могут разрешать исключения.</small><small id="firewall-status" role="status"></small></span><input type="checkbox" class="switch" id="s-killswitch" /></label>
           <label class="toggle-card"><span><b>Резервный системный прокси</b><small>Если в режиме TUN пропадёт интернет, Tunnelka переключится на прокси. Не работает с правилами для программ.</small></span><input type="checkbox" class="switch" id="s-fallback" /></label>
         </div>
         <div class="toggle-card android-only">
@@ -211,8 +214,8 @@
           <button class="btn small" id="open-vpn-settings">Открыть настройки VPN</button>
         </div>
         <div class="info-grid">
-          <label class="info-row"><span>Использовать IPv6<small>Если выключено, IPv6 блокируется — без утечек.</small></span><input type="checkbox" class="switch" id="s-ipv6" /></label>
-          <div class="info-row"><span>Защита от утечек DNS</span><span class="badge state on"><i aria-hidden="true"></i>Включена</span></div>
+          <label class="info-row"><span>Использовать IPv6<small>Если выключено, ядро блокирует IPv6 для трафика, который оно обрабатывает.</small></span><input type="checkbox" class="switch" id="s-ipv6" /></label>
+          <div class="info-row"><span>Маршрутизация DNS<small id="dns-status"></small></span></div>
         </div>
       </section>
 
@@ -254,10 +257,11 @@
         </div>
       </section>
 
+      <p class="hint desktop-only">Системный прокси доступен программам на этом компьютере без пароля, в том числе при переходе с TUN. В режиме TUN служебный прокси использует случайный порт и пароль.</p>
       <section class="settings-section android-only" aria-labelledby="sec-lan">
         <h2 id="sec-lan">Раздача VPN через точку доступа</h2>
         <div class="card list-card">
-          <label class="toggle-row"><span>VPN для устройств, подключённых к телефону<small>Подключите устройство по Wi-Fi или USB и настройте на нём прокси.</small></span><input type="checkbox" class="switch" id="s-lan" /></label>
+          <label class="toggle-row"><span>Разрешить раздачу в текущих локальных сетях<small>Прокси без пароля. Сначала включите точку доступа или USB-модем. Включайте раздачу только в доверенных сетях. При смене сети или перезапуске процесса потребуется повторное включение.</small><small id="sharing-status" role="status"></small></span><input type="checkbox" class="switch" id="s-lan" /></label>
           <div id="lan-info">
             <label class="field">Порт<input id="s-lan-port" class="mono-input" required type="number" min="1024" max="65535" /></label>
             <div class="lan-how">
@@ -385,6 +389,7 @@
 
   <div id="toast" role="status" aria-live="polite"></div>
   <script src="vendor/qrcode.js"></script>
+  <script src="protection.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

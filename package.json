@@ -1,7 +1,7 @@
 {
   "name": "tunnelka",
   "private": true,
-  "version": "1.4.13",
+  "version": "1.4.14",
   "type": "module",
   "scripts": {
     "tauri": "tauri",
@@ -10,7 +10,7 @@
     "dev": "tauri dev",
     "build": "tauri build",
     "build-android": "tauri android build --apk --target aarch64",
-    "test": "cargo test -p tunnelka-core -p tunnelka"
+    "test": "node --test tests/protection.test.mjs && cargo test -p tunnelka-core -p tunnelka"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2"

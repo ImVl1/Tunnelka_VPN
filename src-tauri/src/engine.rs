@@ -75,8 +75,10 @@ struct Rt {
     started_at: u64,
     active_sub: Option<String>,
     sysproxy_on: bool,
+    kill_switch_failed: bool,
     /// Android: туннель VpnService поднят.
     vpn_on: bool,
+    sharing_port: u16,
     last_error: Option<String>,
     /// Сообщение для пользователя (например, о переходе на системный прокси).
     notice: Option<String>,
@@ -142,8 +144,11 @@ pub struct Status {
     pub core_found: bool,
     pub xray_found: bool,
     pub mixed_port: u16,
-    /// Kill switch сейчас блокирует интернет.
-    pub kill_switch_active: bool,
+    pub kill_switch_requested: bool,
+    pub kill_switch_status: killswitch::Protection,
+    pub kill_switch_can_restore: bool,
+    pub domestic: bool,
+    pub sharing_port: u16,
     /// Android: VPN на паузе.
     pub paused: bool,
     /// Идёт проверка, что через VPN есть интернет.
@@ -372,7 +377,6 @@ impl Engine {
             .timeout(Duration::from_secs(12))
             .build()
             .expect("http client");
-        let auto_connect = st.settings.auto_connect;
         let engine = Arc::new(Engine {
             paths,
             state: Mutex::new(st),
@@ -399,9 +403,8 @@ impl Engine {
         // Kill switch остался включённым после сбоя приложения или компьютера.
         // Блокировку не снимаем: интернет вернёт только новое подключение или
         // кнопка «Разблокировать интернет».
-        if killswitch::is_active(&engine.paths.data) {
-            let _ = auto_connect;
-            engine.log("[app] интернет заблокирован kill switch с прошлого запуска — подключитесь или нажмите «Разблокировать интернет»");
+        if killswitch::has_snapshot(&engine.paths.data) {
+            engine.log("[app] осталась политика kill switch с прошлого запуска — проверяем брандмауэр");
         }
         engine
     }
@@ -1025,12 +1028,7 @@ impl Engine {
             if xr_dead { "Xray" } else { "sing-box" },
             tail.map(|t| format!(": {t}")).unwrap_or_default()
         );
-        let ks = killswitch::is_active(&self.paths.data);
-        rt.last_error = Some(if ks {
-            format!("{reason}. Интернет заблокирован kill switch — подключитесь снова или нажмите «Разблокировать интернет»")
-        } else {
-            reason
-        });
+        rt.last_error = Some(reason);
     }
 
     /// Android: VPN-сервис живёт сам по себе — его можно включить плиткой в шторке,
@@ -1040,6 +1038,7 @@ impl Engine {
             return;
         }
         let vs = tauri_plugin_tunnelka_vpn::state();
+        rt.sharing_port = if vs.running { vs.sharing_port } else { 0 };
         if vs.active() {
             rt.paused = vs.state == "paused";
             if !rt.vpn_on {
@@ -1184,7 +1183,9 @@ impl Engine {
         let mut rt = self.rt.lock().unwrap();
         self.reap(&mut rt);
         let running = Self::live(&rt);
-        Status {
+        let snapshot = PLATFORM == Platform::Windows && killswitch::has_snapshot(&self.paths.data);
+        let activation_failed = rt.kill_switch_failed;
+        let mut result = Status {
             platform: if PLATFORM == Platform::Android { "android" } else { "windows" },
             running,
             busy: rt.busy,
@@ -1199,12 +1200,21 @@ impl Engine {
             core_found: self.paths.singbox.exists(),
             xray_found: self.paths.xray.exists(),
             mixed_port: if running && rt.mode == Mode::Proxy { rt.run.mixed_port } else { 0 },
-            kill_switch_active: killswitch::is_active(&self.paths.data),
+            kill_switch_requested: PLATFORM == Platform::Windows && settings.kill_switch,
+            kill_switch_status: killswitch::Protection::Off,
+            kill_switch_can_restore: snapshot,
+            domestic: running && rt.domestic,
+            sharing_port: if running && !rt.paused { rt.sharing_port } else { 0 },
             paused: running && rt.paused,
             checking: running && rt.checking,
             exit_ip: rt.exit.as_ref().filter(|_| running && !rt.paused).map(|e| e.0.clone()),
             exit_place: rt.exit.as_ref().filter(|_| running && !rt.paused).map(|e| e.1.clone()),
-        }
+        };
+        drop(rt);
+        result.kill_switch_status = killswitch::protection(
+            snapshot, result.kill_switch_requested && (running || result.busy), result.busy, activation_failed,
+        );
+        result
     }
 
     pub async fn connect(self: &Arc<Self>) -> Result<Status, String> {
@@ -1324,7 +1334,7 @@ impl Engine {
                     (auto_tag(&sub.id), ids)
                 })
                 .collect();
-            // Порты и пароли — случайные на каждое подключение.
+            // Для системного прокси вместо случайного порта можно выбрать постоянный.
             let n_xray = if self.paths.xray.exists() {
                 singbox::xray_count(&servers, &st.settings)
             } else {
@@ -1337,18 +1347,10 @@ impl Engine {
             // mixed-in): через него check_exit() определяет IP выхода. В include-
             // режиме сам tunnelka.exe не входит в список приложений — без этого
             // запрос ушёл бы мимо VPN и IP сервера не определился бы.
-            let mixed_port = if !android && mode == Mode::Proxy {
-                if st.settings.mixed_port != 0 {
-                    st.settings.mixed_port
-                } else {
-                    random_mixed
-                }
-            } else {
-                random_mixed
-            };
+            let (mixed_port, mixed_auth) = mixed_listener(PLATFORM, mode, st.settings.mixed_port, random_mixed);
             let run = Runtime {
                 mixed_port,
-                mixed_auth: android || mode == Mode::Tun,
+                mixed_auth,
                 clash_port,
                 secret: random_token(),
                 socks_user: random_token()[..10].to_string(),
@@ -1378,7 +1380,7 @@ impl Engine {
             rt.groups = config.groups.clone();
         }
         if config.domestic {
-            self.log("[app] российский сервер: весь трафик идёт через него (режим «белого интернета»)");
+            self.log("[app] российский сервер: правило «Российские сайты напрямую» отключено");
         }
 
         if android {
@@ -1386,9 +1388,10 @@ impl Engine {
         }
 
         // Kill switch включается параллельно с запуском ядер (PowerShell долго
-        // стартует), но подключение не считается готовым, пока он не включился.
+        // стартует). Ошибка не прерывает VPN, статус защиты показываем отдельно.
+        self.rt.lock().unwrap().kill_switch_failed = false;
         let ks_task = if settings.kill_switch {
-            if killswitch::is_active(&self.paths.data) {
+            if killswitch::has_snapshot(&self.paths.data) {
                 None
             } else {
                 let mut programs = vec![self.paths.singbox.clone(), self.paths.xray.clone()];
@@ -1401,8 +1404,10 @@ impl Engine {
                 }))
             }
         } else {
-            if killswitch::is_active(&self.paths.data) {
-                let _ = killswitch::disable(&self.paths.data);
+            if killswitch::has_snapshot(&self.paths.data) {
+                if let Err(e) = killswitch::disable(&self.paths.data) {
+                    self.log(format!("[app] kill switch: {e}"));
+                }
             }
             None
         };
@@ -1426,9 +1431,7 @@ impl Engine {
                         // Без kill switch VPN всё равно работает — не оставляем
                         // пользователя совсем без интернета, а сообщаем, что не так.
                         self.log(format!("[app] kill switch не включился: {e}"));
-                        self.rt.lock().unwrap().notice = Some(format!(
-                            "Kill switch не включился, VPN работает без него. Причина — {e}"
-                        ));
+                        self.rt.lock().unwrap().kill_switch_failed = true;
                         Ok(())
                     }
                 },
@@ -1752,7 +1755,7 @@ impl Engine {
         }
         if !ok {
             self.log("[app] сервер не отвечает");
-            if PLATFORM == Platform::Windows && killswitch::is_active(&self.paths.data) {
+            if PLATFORM == Platform::Windows && killswitch::has_snapshot(&self.paths.data) {
                 // На случай, если мешает брандмауэр: его состояние — в журнал.
                 // Блокировку при этом не трогаем.
                 for l in tauri::async_runtime::spawn_blocking(killswitch::diagnose).await.unwrap_or_default() {
@@ -2335,14 +2338,14 @@ impl Engine {
     pub fn disconnect(&self) -> Status {
         let was = self.is_running();
         self.stop_process();
-        let blocked = killswitch::is_active(&self.paths.data);
-        if blocked && !self.settings().kill_switch {
+        let saved = killswitch::has_snapshot(&self.paths.data);
+        if saved && !self.settings().kill_switch {
             // Kill switch в настройках уже выключен — блокировка не нужна.
             return self.unblock();
         }
         if was {
-            self.log(if blocked {
-                "[app] отключено, интернет заблокирован kill switch"
+            self.log(if saved {
+                "[app] отключено, политика kill switch сохранена"
             } else {
                 "[app] отключено"
             });
@@ -2358,7 +2361,7 @@ impl Engine {
     /// «Разблокировать интернет»: VPN останавливается, блокировка kill switch снимается.
     pub fn unblock(&self) -> Status {
         self.stop_process();
-        if killswitch::is_active(&self.paths.data) {
+        if killswitch::has_snapshot(&self.paths.data) {
             match killswitch::disable(&self.paths.data) {
                 Ok(()) => self.log("[app] kill switch снят, интернет разблокирован"),
                 Err(e) => self.log(format!("[app] kill switch: {e}")),
@@ -2639,6 +2642,9 @@ impl Engine {
         if new.allow_lan && new.lan_port < 1024 {
             return Err(format!("порт {} недопустим, используйте 1024–65535", new.lan_port));
         }
+        if new.allow_lan && !old.allow_lan {
+            tauri_plugin_tunnelka_vpn::approve_sharing()?;
+        }
         if new.lan_password.trim().len() < 6 {
             new.lan_password = old.lan_password.clone();
         }
@@ -2675,7 +2681,7 @@ impl Engine {
             self.refresh_profile();
         }
         // Kill switch выключили, когда VPN не работает: блокировка больше не нужна.
-        if ks_off && !self.is_running() && killswitch::is_active(&self.paths.data) {
+        if ks_off && !self.is_running() && killswitch::has_snapshot(&self.paths.data) {
             return Ok(self.unblock());
         }
         Ok(self.status())
@@ -3112,7 +3118,7 @@ impl Engine {
     #[cfg_attr(mobile, allow(dead_code))]
     pub fn shutdown(&self) {
         self.stop_process();
-        if killswitch::is_active(&self.paths.data) && !self.settings().kill_switch {
+        if killswitch::has_snapshot(&self.paths.data) && !self.settings().kill_switch {
             let _ = killswitch::disable(&self.paths.data);
         }
     }
@@ -3318,6 +3324,13 @@ impl Drop for Probe {
     }
 }
 
+/// Системный прокси Windows принимает подключения без пароля только на loopback.
+fn mixed_listener(platform: Platform, mode: Mode, configured: u16, random: u16) -> (u16, bool) {
+    let system_proxy = platform == Platform::Windows && mode == Mode::Proxy;
+    let port = if system_proxy && configured != 0 { configured } else { random };
+    (port, !system_proxy)
+}
+
 /// Записывает конфиг, доступный только текущему пользователю (на Unix/Android).
 fn write_private(path: &PathBuf, value: &serde_json::Value) -> Result<(), String> {
     let text = serde_json::to_string(value).map_err(|e| e.to_string())?;
@@ -3494,6 +3507,14 @@ mod health_tests {
         assert_eq!(saved.selected.as_ref(), Some(second));
         std::fs::remove_file(&engine.paths.state).unwrap();
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn mixed_listener_tracks_effective_mode_including_fallback() {
+        assert_eq!(mixed_listener(Platform::Windows, Mode::Tun, 8080, 45678), (45678, true));
+        assert_eq!(mixed_listener(Platform::Windows, Mode::Proxy, 8080, 45678), (8080, false));
+        assert_eq!(mixed_listener(Platform::Windows, Mode::Proxy, 0, 45679), (45679, false));
+        assert_eq!(mixed_listener(Platform::Android, Mode::Tun, 8080, 45678), (45678, true));
     }
 
     #[test]
