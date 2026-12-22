@@ -9,6 +9,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.Handler
@@ -115,6 +119,30 @@ class TunnelkaVpnService : VpnService() {
         }
 
         private fun wanted(ctx: Context) = prefs(ctx).getBoolean(KEY_WANTED, false)
+
+        /** Приоритет физической сети: валидированная выше невалидированной, Ethernet > Wi-Fi > мобильная. */
+        internal fun physicalNetworkPriority(
+            validated: Boolean,
+            ethernet: Boolean,
+            wifi: Boolean,
+            cellular: Boolean,
+        ): Int {
+            val transport = when {
+                ethernet -> 3
+                wifi -> 2
+                cellular -> 1
+                else -> 0
+            }
+            return (if (validated) 10 else 0) + transport
+        }
+
+        /** Задержка перед повторной попыткой автовыбора при сбое: 5 → 10 → 20 → 30 с. */
+        internal fun retryBackoffMs(failStreak: Int): Long = when {
+            failStreak <= 1 -> 5_000L
+            failStreak == 2 -> 10_000L
+            failStreak == 3 -> 20_000L
+            else -> 30_000L
+        }
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -125,6 +153,12 @@ class TunnelkaVpnService : VpnService() {
     private var watchdog: Thread? = null
     private var monitor: Thread? = null
     private var restarts = 0
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private val networkLock = Any()
+    private val physicalNetworks = LinkedHashMap<Long, Network>()
+    @Volatile
+    private var activeNetworkHandle: Long = -1L
+    private val networkSwitchTask = Runnable { onPhysicalNetworkChanged() }
 
     @Volatile
     private var latestStartId = 0
@@ -204,6 +238,7 @@ class TunnelkaVpnService : VpnService() {
             state = State.RUNNING
             startedAt = System.currentTimeMillis() / 1000
             setWanted(this, true)
+            registerNetworkCallback()
             startWatchdog()
             startMonitor()
             updateUi()
@@ -410,6 +445,7 @@ class TunnelkaVpnService : VpnService() {
 
     /** Останавливает туннель и ядра, сервис остаётся. */
     private fun stopInternal() {
+        unregisterNetworkCallback()
         watchdog?.interrupt()
         watchdog = null
         monitor?.interrupt()
@@ -541,42 +577,215 @@ class TunnelkaVpnService : VpnService() {
     }
 
     // ------------------------------------------------------------------
+    // Реакция на смену сети (Wi-Fi ↔ мобильная сеть)
+    // ------------------------------------------------------------------
+
+    /** Выбирает лучшую физическую (не-VPN) сеть: валидированная, затем Ethernet > Wi-Fi > мобильная. */
+    @Suppress("DEPRECATION")
+    private fun pickPhysicalNetwork(cm: ConnectivityManager): Network? {
+        val candidates = synchronized(networkLock) {
+            if (physicalNetworks.isNotEmpty()) physicalNetworks.values.toList() else cm.allNetworks.toList()
+        }
+        return candidates
+            .mapNotNull { net ->
+                val caps = try { cm.getNetworkCapabilities(net) } catch (_: Exception) { null }
+                    ?: return@mapNotNull null
+                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                ) return@mapNotNull null
+                val score = physicalNetworkPriority(
+                    validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+                    ethernet = caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET),
+                    wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
+                    cellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
+                )
+                net to score
+            }
+            .maxByOrNull { it.second }
+            ?.first
+    }
+
+    private fun registerNetworkCallback() {
+        unregisterNetworkCallback()
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val initial = pickPhysicalNetwork(cm)
+        activeNetworkHandle = initial?.networkHandle ?: -1L
+        if (initial != null) {
+            synchronized(networkLock) { physicalNetworks[initial.networkHandle] = initial }
+            try {
+                setUnderlyingNetworks(arrayOf(initial))
+            } catch (_: Exception) {
+            }
+        }
+        val req = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                synchronized(networkLock) { physicalNetworks[network.networkHandle] = network }
+                scheduleNetworkSwitch()
+            }
+
+            override fun onLost(network: Network) {
+                synchronized(networkLock) { physicalNetworks.remove(network.networkHandle) }
+                scheduleNetworkSwitch()
+            }
+
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                ) {
+                    synchronized(networkLock) { physicalNetworks[network.networkHandle] = network }
+                    if (activeNetworkHandle == -1L ||
+                        (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
+                            network.networkHandle != activeNetworkHandle)
+                    ) {
+                        scheduleNetworkSwitch()
+                    }
+                }
+            }
+        }
+        try {
+            cm.registerNetworkCallback(req, cb)
+            networkCallback = cb
+        } catch (e: Exception) {
+            Log.w(TAG, "registerNetworkCallback", e)
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        main.removeCallbacks(networkSwitchTask)
+        val cb = networkCallback ?: return
+        networkCallback = null
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.unregisterNetworkCallback(cb)
+        } catch (_: Exception) {
+        }
+        synchronized(networkLock) { physicalNetworks.clear() }
+        activeNetworkHandle = -1L
+    }
+
+    private fun scheduleNetworkSwitch() {
+        main.removeCallbacks(networkSwitchTask)
+        // Небольшая пауза схлопывает серию событий onLost/onAvailable при переходе Wi-Fi ↔ мобильная сеть.
+        main.postDelayed(networkSwitchTask, 900L)
+    }
+
+    private fun onPhysicalNetworkChanged() {
+        if (state != State.RUNNING) return
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val best = pickPhysicalNetwork(cm)
+        val newHandle = best?.networkHandle ?: -1L
+        if (newHandle == activeNetworkHandle) return
+        activeNetworkHandle = newHandle
+        if (best == null) {
+            // Сеть полностью пропала (режим полёта / нет сигнала) — ждём восстановления.
+            try {
+                setUnderlyingNetworks(emptyArray())
+            } catch (_: Exception) {
+            }
+            return
+        }
+        Log.i(TAG, "смена сети (handle=$newHandle): сброс ядер и быстрая проверка")
+        worker.execute {
+            if (state != State.RUNNING) return@execute
+            val p = profile ?: return@execute
+            try {
+                setUnderlyingNetworks(arrayOf(best))
+            } catch (_: Exception) {
+            }
+            watchdog?.interrupt()
+            watchdog = null
+            monitor?.interrupt()
+            monitor = null
+            stopCores()
+            try {
+                startCores(p)
+                startWatchdog()
+                startMonitor(immediate = true, preferForeign = true)
+                updateUi()
+            } catch (e: Exception) {
+                Log.e(TAG, "restart on network change", e)
+                start()
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
     // Наблюдение за связью
     // ------------------------------------------------------------------
 
     /**
-     * Раз в 30 секунд проверяет, что через выбранный сервер есть интернет.
-     * Если сервер перестал отвечать, а у телефона интернет есть: у автовыбора
-     * перепроверяет группу, у сервера с вариантами выбирает рабочий вариант,
-     * иначе (если разрешено) переходит на похожий рабочий сервер — по ступеням,
-     * которые подготовило приложение. Работает и при закрытом приложении.
+     * Раз в 30 секунд (и сразу после смены Wi-Fi ↔ мобильная сеть) проверяет,
+     * что через выбранный сервер есть интернет. Если сервер перестал отвечать,
+     * а у телефона есть сеть: у автовыбора быстро перебирает группу, у сервера
+     * с вариантами выбирает рабочий вариант, иначе (если разрешено) переходит
+     * на похожий рабочий сервер. Работает и при закрытом приложении.
      */
-    private fun startMonitor() {
+    private fun startMonitor(immediate: Boolean = false, preferForeign: Boolean = false) {
         val t = Thread {
             try {
-                // Первая проверка — вскоре после запуска: если VPN включили плиткой
-                // без приложения, автовыбор сразу найдёт рабочий сервер.
-                var first = true
+                // Первая проверка после запуска — через 8 с (при запуске из приложения
+                // за это время успевает отработать Rust-подбор); при смене сети — сразу.
+                var waitMs = if (immediate) 350L else 8_000L
+                var fastCheck = immediate
+                var tryForeign = preferForeign
+                var failStreak = 0
                 while (!Thread.currentThread().isInterrupted) {
-                    Thread.sleep(if (first) 8_000 else 30_000)
-                    first = false
-                    if (state != State.RUNNING) continue
-                    val c = clash() ?: continue
-                    if (alive(c)) {
-                        // Связь вернулась — убираем устаревшее предупреждение «не отвечает».
+                    Thread.sleep(waitMs)
+                    if (state != State.RUNNING) {
+                        waitMs = 30_000L
+                        continue
+                    }
+                    val c = clash()
+                    if (c == null) {
+                        waitMs = 30_000L
+                        continue
+                    }
+                    val ok = if (fastCheck) aliveFast(c) else alive(c)
+                    if (ok) {
+                        failStreak = 0
+                        if (tryForeign) {
+                            tryForeign = false
+                            promoteForeignIfDomestic(c)
+                        }
                         if (failureReported) {
                             failureReported = false
                             clearReport()
                         }
+                        fastCheck = false
+                        waitMs = 30_000L
                         continue
                     }
-                    Thread.sleep(2_000)
-                    if (state != State.RUNNING) continue
-                    if (alive(c)) continue
-                    // Пропал интернет у самого телефона — менять сервер бесполезно.
-                    if (!ownInternet()) continue
+                    if (!fastCheck) {
+                        Thread.sleep(1_500)
+                        if (state != State.RUNNING) {
+                            waitMs = 30_000L
+                            continue
+                        }
+                        if (aliveFast(c)) {
+                            failStreak = 0
+                            waitMs = 30_000L
+                            continue
+                        }
+                    }
+                    fastCheck = false
+                    tryForeign = false
+                    // Пропала сеть у самого телефона — менять сервер бесполезно, ждём NetworkCallback.
+                    if (!ownInternet()) {
+                        waitMs = 15_000L
+                        continue
+                    }
                     Log.w(TAG, "сервер перестал отвечать")
-                    if (!recover(c)) Thread.sleep(60_000)
+                    if (recover(c)) {
+                        failStreak = 0
+                        waitMs = 30_000L
+                    } else {
+                        failStreak++
+                        waitMs = retryBackoffMs(failStreak)
+                    }
                 }
             } catch (_: InterruptedException) {
             } catch (e: Exception) {
@@ -601,7 +810,7 @@ class TunnelkaVpnService : VpnService() {
     /** Запрос к Clash API ядра. HTTP вручную: так не мешают правила сети Android. */
     private fun http(c: Clash, method: String, path: String, body: String?, timeoutMs: Int): Pair<Int, String>? = try {
         Socket().use { s ->
-            s.connect(InetSocketAddress("127.0.0.1", c.port), 1000)
+            s.connect(InetSocketAddress("127.0.0.1", c.port), 800)
             s.soTimeout = timeoutMs
             val b = (body ?: "").toByteArray()
             val head = "$method $path HTTP/1.0\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${c.secret}\r\n" +
@@ -627,14 +836,30 @@ class TunnelkaVpnService : VpnService() {
     }
 
     private fun delayUrl(c: Clash, tag: String, timeoutMs: Int, url: String): Int {
-        val r = http(c, "GET", "/proxies/${enc(tag)}/delay?timeout=$timeoutMs&url=${enc(url)}", null, timeoutMs + 2000)
+        val r = http(c, "GET", "/proxies/${enc(tag)}/delay?timeout=$timeoutMs&url=${enc(url)}", null, timeoutMs + 700)
             ?: return 0
         if (r.first != 200) return 0
         return try { JSONObject(r.second).optInt("delay", 0) } catch (_: Exception) { 0 }
     }
 
-    /** Работает ли выбранный сервер (с увеличенным временем ожидания). */
-    private fun alive(c: Clash): Boolean = delay(c, "proxy", 5000) > 0
+    /** Работает ли выбранный сервер. */
+    private fun alive(c: Clash): Boolean = delay(c, "proxy", 4000) > 0
+
+    /** Быстрая проверка (после смены сети или повторная). */
+    private fun aliveFast(c: Clash): Boolean =
+        delayUrl(c, "proxy", 2500, testUrl) > 0 || delayUrl(c, "proxy", 2000, testUrlAlt) > 0
+
+    /** Текущий выбранный элемент группы по Clash API. */
+    private fun currentNow(c: Clash, group: String): String? {
+        val r = http(c, "GET", "/proxies/${enc(group)}", null, 1500) ?: return null
+        if (r.first != 200) return null
+        return try { JSONObject(r.second).optString("now", "").takeIf { it.isNotEmpty() } } catch (_: Exception) { null }
+    }
+
+    /** Закрывает зависшие соединения в sing-box после переключения сервера. */
+    private fun closeConnections(c: Clash) {
+        http(c, "DELETE", "/connections", null, 1500)
+    }
 
     /** Сообщено ли приложению, что сервер не отвечает. */
     @Volatile private var failureReported = false
@@ -651,38 +876,96 @@ class TunnelkaVpnService : VpnService() {
     }
 
     private fun select(c: Clash, group: String, tag: String): Boolean =
-        http(c, "PUT", "/proxies/${enc(group)}", JSONObject().put("name", tag).toString(), 5000)?.first?.let { it in 200..299 } ?: false
+        http(c, "PUT", "/proxies/${enc(group)}", JSONObject().put("name", tag).toString(), 3000)?.first?.let { it in 200..299 } ?: false
 
-    /** Есть ли интернет у самого телефона. Приложение исключено из VPN, поэтому напрямую. */
-    private fun ownInternet(): Boolean = listOf("77.88.8.8" to 53, "1.1.1.1" to 443, "8.8.8.8" to 443).any { (h, p) ->
-        try {
-            Socket().use { it.connect(InetSocketAddress(h, p), 3000) }; true
-        } catch (_: Exception) {
-            false
+    /**
+     * Есть ли активная физическая сеть у телефона.
+     * Проверяем через ConnectivityManager, а не только TCP к 1.1.1.1/8.8.8.8/77.88.8.8:
+     * на мобильной сети с «белыми списками» эти адреса могут быть заблокированы,
+     * хотя российские серверы подписки доступны.
+     */
+    private fun ownInternet(): Boolean {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        if (cm != null) {
+            return pickPhysicalNetwork(cm) != null
+        }
+        return listOf("77.88.8.8" to 53, "1.1.1.1" to 443, "8.8.8.8" to 443).any { (h, p) ->
+            try {
+                Socket().use { it.connect(InetSocketAddress(h, p), 2500) }; true
+            } catch (_: Exception) {
+                false
+            }
         }
     }
 
-    /** Первый ответивший вариант: (тег сервера, лучший вариант внутри, мс). */
+    /**
+     * Первый ответивший вариант: (тег сервера, лучший вариант внутри, мс).
+     * Два быстрых прохода: сначала основной URL по всем кандидатам параллельно,
+     * запасной URL — только если по основному никто не ответил. Так мёртвые
+     * серверы не тратят двойной таймаут подряд.
+     */
     private fun testAll(c: Clash, ids: List<String>, groups: JSONObject?): Triple<String, String?, Int>? {
         val jobs = ids.flatMap { id ->
             val m = groups?.optJSONArray(id)
             if (m == null) listOf(id to id) else (0 until m.length()).map { id to m.getString(it) }
         }
         if (jobs.isEmpty()) return null
-        val pool = Executors.newFixedThreadPool(minOf(16, jobs.size))
-        return try {
-            val completed = java.util.concurrent.ExecutorCompletionService<Triple<String, String, Int>>(pool)
-            for ((id, tag) in jobs) {
-                completed.submit(java.util.concurrent.Callable { Triple(id, tag, delay(c, tag, 3000)) })
+        for (url in listOf(testUrl, testUrlAlt)) {
+            if (state != State.RUNNING || Thread.currentThread().isInterrupted) return null
+            val pool = Executors.newFixedThreadPool(minOf(24, jobs.size))
+            val found = try {
+                val completed = java.util.concurrent.ExecutorCompletionService<Triple<String, String, Int>>(pool)
+                for ((id, tag) in jobs) {
+                    completed.submit(java.util.concurrent.Callable { Triple(id, tag, delayUrl(c, tag, 2500, url)) })
+                }
+                var winner: Triple<String, String?, Int>? = null
+                for (i in jobs.indices) {
+                    val res = try {
+                        completed.take().get()
+                    } catch (_: java.util.concurrent.ExecutionException) {
+                        null
+                    }
+                    if (res != null && res.third > 0) {
+                        winner = Triple(res.first, res.second.takeIf { it != res.first }, res.third)
+                        break
+                    }
+                }
+                winner
+            } finally {
+                pool.shutdownNow()
             }
-            repeat(jobs.size) {
-                val (id, tag, ms) = completed.take().get()
-                if (ms > 0) return Triple(id, tag.takeIf { it != id }, ms)
-            }
-            null
-        } finally {
-            pool.shutdownNow()
+            if (found != null) return found
         }
+        return null
+    }
+
+    /**
+     * Если при смене сети (например, с мобильной на Wi-Fi) автовыбор всё ещё
+     * держится на российском сервере, пробуем вернуться на зарубежный.
+     */
+    private fun promoteForeignIfDomestic(c: Clash) {
+        val p = profile ?: return
+        val selected = p.optString("selected")
+        if (!(selected == "auto" || selected.startsWith("auto-"))) return
+        val dom = p.optJSONArray("domesticIds")
+            ?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() } ?: return
+        if (dom.isEmpty()) return
+        val now = currentNow(c, selected) ?: return
+        if (now !in dom) return
+        val members = p.optJSONObject("autos")?.optJSONArray(selected)
+            ?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: return
+        val foreign = members.filter { it !in dom }
+        if (foreign.isEmpty()) return
+        val groups = p.optJSONObject("groups")
+        val names = p.optJSONObject("names")
+        val best = testAll(c, foreign, groups) ?: return
+        if (profile !== p || Thread.currentThread().isInterrupted) return
+        if (best.second?.let { select(c, best.first, it) } == false) return
+        if (!select(c, selected, best.first)) return
+        select(c, "proxy", selected)
+        closeConnections(c)
+        val name = names?.optString(best.first)?.takeIf { it.isNotEmpty() } ?: best.first
+        report(null, "Автовыбор вернулся на зарубежный «$name»", true)
     }
 
     private fun recover(c: Clash): Boolean {
@@ -698,16 +981,30 @@ class TunnelkaVpnService : VpnService() {
                 ?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList()
             val dom = p.optJSONArray("domesticIds")
                 ?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() } ?: emptySet()
-            for (set in listOf(members.filter { it !in dom }, members.filter { it in dom })) {
-                if (set.isEmpty()) continue
-                val best = testAll(c, set, groups) ?: continue
-                if (profile !== p || Thread.currentThread().isInterrupted) return false
-                if (best.second?.let { select(c, best.first, it) } == false) continue
-                if (!select(c, selected, best.first)) continue
-                if (delay(c, "proxy", 3500) > 0) {
-                    val name = names?.optString(best.first)?.takeIf { it.isNotEmpty() } ?: best.first
-                    report(null, "Автовыбор переключился на «$name»", true)
-                    return true
+            for ((set, isDom) in listOf(members.filter { it !in dom } to false, members.filter { it in dom } to true)) {
+                var remaining = set
+                var attempts = 0
+                while (remaining.isNotEmpty() && attempts < 3) {
+                    attempts++
+                    val best = testAll(c, remaining, groups) ?: break
+                    if (profile !== p || Thread.currentThread().isInterrupted) return false
+                    if (best.second?.let { select(c, best.first, it) } != false &&
+                        select(c, selected, best.first) &&
+                        select(c, "proxy", selected)
+                    ) {
+                        closeConnections(c)
+                        if (aliveFast(c)) {
+                            val name = names?.optString(best.first)?.takeIf { it.isNotEmpty() } ?: best.first
+                            val msg = if (isDom) {
+                                "Зарубежные серверы не отвечают — подключено через российский «$name». Сайты видят российский IP"
+                            } else {
+                                "Автовыбор переключился на «$name»"
+                            }
+                            report(null, msg, true)
+                            return true
+                        }
+                    }
+                    remaining = remaining.filter { it != best.first }
                 }
             }
             report(null, "Ни один сервер автовыбора сейчас не отвечает", false)
@@ -715,7 +1012,10 @@ class TunnelkaVpnService : VpnService() {
         }
         if (groups?.has(selected) == true) {
             val best = testAll(c, listOf(selected), groups)
-            if (best?.second != null && select(c, selected, best.second!!) && delay(c, "proxy", 3500) > 0) return true
+            if (best?.second != null && select(c, selected, best.second!!) && select(c, "proxy", selected)) {
+                closeConnections(c)
+                if (aliveFast(c)) return true
+            }
         }
         if (!p.optBoolean("autoSwitch", true)) {
             report(null, "«$old» не отвечает — выберите другой сервер", false)
@@ -731,6 +1031,7 @@ class TunnelkaVpnService : VpnService() {
             if (profile !== p || Thread.currentThread().isInterrupted) return false
             if (best.second?.let { select(c, best.first, it) } == false) continue
             if (!select(c, "proxy", best.first)) continue
+            closeConnections(c)
             val name = names?.optString(best.first)?.takeIf { it.isNotEmpty() } ?: best.first
             p.put("selected", best.first)
             p.put("server", name)

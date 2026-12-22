@@ -257,11 +257,9 @@ function renderHome() {
   if (pingBtn) pingBtn.disabled = pingRunning || !subGroup?.servers.length;
   // телеметрия: задержка выбранного сервера, скорость и трафик
   const lat = $("#latency");
-  const lp = data?.selected && data.selected in pings
-    ? pingHtml(data.selected)
-    : (on && !paused && liveLatency > 0
-      ? { cls: liveLatency < 200 ? "good" : liveLatency < 500 ? "mid" : "bad", text: `${liveLatency} мс` }
-      : null);
+  const lp = on && !paused && liveLatency > 0
+    ? { cls: liveLatency < 200 ? "good" : liveLatency < 500 ? "mid" : "bad", text: `${liveLatency} мс` }
+    : (data?.selected && data.selected in pings ? pingHtml(data.selected) : null);
   lat.textContent = lp?.text || "—";
   lat.className = `mono big-num ${lp?.cls ?? ""}`.trim();
   if (!on || paused) $("#down").textContent = $("#up").textContent = $("#throughput").textContent = "—";
@@ -770,6 +768,9 @@ function mergePings(results) {
   const ids = new Set(data.subscriptions.flatMap(sub => sub.servers.map(s => s.id)));
   for (const [id, value] of Object.entries(results)) {
     if (ids.has(id)) pings[id] = value;
+  }
+  if (status?.running && !status?.paused && data?.selected && results[data.selected] > 0) {
+    liveLatency = results[data.selected];
   }
 }
 async function runPing(subId) {

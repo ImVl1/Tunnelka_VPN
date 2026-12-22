@@ -44,7 +44,7 @@
 
 **Security.**
 - The Windows kill switch requests a default outbound block. Firewall exceptions still apply. The app checks current profiles separately from your preference and warns when coverage is incomplete or unverified. The VPN can stay connected if activation fails. A saved block can persist after disconnect until you reconnect or choose Unblock. On Android, use the system Always-on VPN and Block connections without VPN settings.
-- DNS follows the routing policy. Excluded traffic, some Windows system queries and lookups needed to reach VPN servers or resolvers can use direct DNS. Turning IPv6 off rejects IPv6 traffic handled by the core. Programs that ignore the system proxy can use their own network and DNS settings.
+- DNS follows the routing policy. Excluded traffic, Russian domains (when direct routing is enabled), and lookups needed to reach VPN servers can use direct DNS. Turning IPv6 off rejects IPv6 traffic handled by the core. Programs that ignore the system proxy can use their own network and DNS settings.
 - The internal proxy for Windows TUN and Android uses a random loopback port and credentials. Windows system proxy mode, including fallback, uses loopback without a password for compatibility. Other local programs can use it. Port 0 selects a random port. You can also set a fixed port.
 - Android sharing is opt-in and uses a separate proxy without a password. Enable the hotspot or USB tethering first. Share only on trusted networks. The listener uses the approved local IPv4 addresses and rejects non-private sources. When a local network change is detected or the app process restarts, toggle sharing off and on to approve the current networks again.
 

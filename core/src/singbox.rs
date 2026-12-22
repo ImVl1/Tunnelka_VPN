@@ -21,12 +21,49 @@ pub const RULESET_GEOIP_RU: &str = "geoip-ru.srs";
 pub const RULESET_GEOSITE_RU_ANDROID: &str = "libgeositeru.so";
 pub const RULESET_GEOIP_RU_ANDROID: &str = "libgeoipru.so";
 
-/// Домены верхнего уровня, которые считаются «российскими» даже без набора правил.
-const RU_SUFFIXES: &[&str] = &[".ru", ".su", ".xn--p1ai", ".moscow", ".xn--80adxhks", ".tatar"];
+/// Домены верхнего уровня и крупные российские банки/сервисы на не-.ru доменах,
+/// которых может не быть в базовом наборе geosite-category-ru.srs.
+const RU_SUFFIXES: &[&str] = &[
+    ".ru",
+    ".su",
+    ".xn--p1ai",
+    ".moscow",
+    ".xn--80adxhks",
+    ".tatar",
+    "ozon.bank",
+    "tbank.com",
+    "tinkoff.com",
+    "mirpayonline.com",
+    "pobeda.aero",
+    "qrator.net",
+    "ddos-guard.net",
+    "stormwall.pro",
+];
 /// Зарубежные сервисы на доменах .ru: всегда через VPN. Например, через
 /// accounts.google.ru Google проверяет вход — увидев там российский IP, он
 /// считает, что пользователь в России (Gemini и другие сервисы недоступны).
 const FOREIGN_RU: &[&str] = &["google.ru", "youtube.ru", "googleusercontent.ru", "blogspot.ru"];
+/// Зарубежные сервисы с кэш-серверами внутри России (Google Global Cache и т.п.):
+/// даже если их IP попал в geoip-ru, трафик всё равно должен идти через VPN.
+const FOREIGN_GEOIP_EXEMPT: &[&str] = &[
+    "google.com",
+    "youtube.com",
+    "googlevideo.com",
+    "googleapis.com",
+    "gstatic.com",
+    "ytimg.com",
+    "ggpht.com",
+    "googleusercontent.com",
+    "youtu.be",
+    "gvt1.com",
+    "gvt2.com",
+    "android.com",
+    "withgoogle.com",
+    "google.ru",
+    "youtube.ru",
+    "googleusercontent.ru",
+    "blogspot.ru",
+];
 
 pub struct BuildInput<'a> {
     pub settings: &'a Settings,
@@ -703,7 +740,7 @@ pub fn build(input: &BuildInput) -> Result<Built, String> {
     let (direct, d_boot) = dns_server("dns-direct", dns_direct_addr, None);
     let mut dns_servers = vec![remote, direct];
     if r_boot || d_boot {
-        dns_servers.push(json!({"type": "udp", "tag": "dns-bootstrap", "server": "77.88.8.8"}));
+        dns_servers.push(json!({"type": "udp", "tag": "dns-bootstrap", "server": plain_dns_ip(dns_direct_addr)}));
     }
     dns_servers.extend(app_dns_servers);
     let mut dns_rules = app_dns_rules;
@@ -711,23 +748,12 @@ pub fn build(input: &BuildInput) -> Result<Built, String> {
     if xray_used {
         // Адреса серверов Xray всегда разрешаем напрямую, иначе будет петля:
         // чтобы подключиться к серверу, нужен DNS, а DNS идёт через этот же сервер.
-        let mut r = Map::new();
-        if let (Some(p), false) = (input.xray_process, android) {
-            r.insert("process_name".into(), json!([p]));
-        }
         if !xray_hosts.is_empty() {
-            r.insert("domain".into(), json!(xray_hosts));
+            dns_rules.push(json!({"domain": xray_hosts, "server": "dns-direct"}));
         }
-        if r.len() > 0 {
-            r.insert("server".into(), json!("dns-direct"));
-            dns_rules.push(Value::Object(r));
+        if let (Some(p), false) = (input.xray_process, android) {
+            dns_rules.push(json!({"process_name": [p], "server": "dns-direct"}));
         }
-    }
-    // Системный резолвер Windows (Dnscache/svchost.exe) шлёт DNS сам — правила
-    // по имени приложения до него не доходят. Отправляем его DNS напрямую,
-    // чтобы исключённые приложения работали и при мёртвом сервере.
-    if !android && !include_mode {
-        dns_rules.push(json!({"process_name": ["svchost.exe"], "server": "dns-direct"}));
     }
     dns_rules.extend(site_dns_rules);
     if !direct_m.is_empty(false) {
@@ -816,7 +842,12 @@ pub fn build(input: &BuildInput) -> Result<Built, String> {
     }
     rules.extend(reject_rules);
     rules.push(json!({"action": "sniff"}));
-    rules.push(json!({"protocol": "dns", "action": "hijack-dns"}));
+    rules.push(json!({
+        "type": "logical",
+        "mode": "or",
+        "rules": [{"protocol": "dns"}, {"port": 53}],
+        "action": "hijack-dns"
+    }));
     if !st.ipv6 {
         rules.push(json!({"ip_version": 6, "action": "reject"}));
     }
@@ -852,17 +883,16 @@ pub fn build(input: &BuildInput) -> Result<Built, String> {
             ru_rules.push(json!({"rule_set": ["geosite-ru"], "outbound": TAG_DIRECT}));
         }
         if geoip_ru {
-            // По российскому IP напрямую — только если имя сайта неизвестно.
-            // Если браузер получил для зарубежного сайта российский адрес
-            // (например, свой «безопасный DNS» отдал сервер Google в российской
-            // сети), решает имя сайта: зарубежный сайт идёт через VPN, а адрес
-            // там найдёт сам сервер. Иначе сайт увидел бы российский IP.
+            // Все российские IP напрямую — в том числе банки, маркетплейсы и API
+            // на не-.ru доменах, которых нет в geosite-ru. Исключаем только
+            // зарубежные CDN вроде Google Global Cache, чьи кэш-серверы бывают
+            // в российских сетях: для них всегда решает имя сайта через VPN.
             ru_rules.push(json!({
                 "type": "logical",
                 "mode": "and",
                 "rules": [
                     {"rule_set": ["geoip-ru"]},
-                    {"domain_regex": [".+"], "invert": true}
+                    {"domain_suffix": FOREIGN_GEOIP_EXEMPT, "invert": true}
                 ],
                 "outbound": TAG_DIRECT
             }));
@@ -1134,16 +1164,48 @@ mod tests {
                 assert!(pos > sniff_pos);
                 assert!(pos < priv_pos);
             }
-            // Правило системного резолвера — первым, до индивидуальных правил.
-            assert_eq!(dns_rules[0]["process_name"][0], "svchost.exe");
-            assert_eq!(dns_rules[0]["server"], "dns-direct");
-            assert_eq!(dns_rules[1]["domain_suffix"][0], "openai.com");
-            assert_eq!(dns_rules[1]["server"], format!("dns-app-{}", servers[1].id));
-            assert_eq!(dns_rules[2]["domain_suffix"][0], "ads.example.com");
+            // Системный резолвер Windows (svchost.exe) не должен обходить VPN и правила сайтов.
+            assert!(!dns_rules.iter().any(|r| r["process_name"].to_string().contains("svchost.exe")));
+            assert_eq!(dns_rules[0]["domain_suffix"][0], "openai.com");
+            assert_eq!(dns_rules[0]["server"], format!("dns-app-{}", servers[1].id));
+            assert_eq!(dns_rules[1]["domain_suffix"][0], "ads.example.com");
+            assert_eq!(dns_rules[1]["action"], "reject");
+            assert_eq!(dns_rules[2]["domain_suffix"][0], "stale.example.com");
             assert_eq!(dns_rules[2]["action"], "reject");
-            assert_eq!(dns_rules[3]["domain_suffix"][0], "stale.example.com");
-            assert_eq!(dns_rules[3]["action"], "reject");
         }
+    }
+
+    #[test]
+    fn windows_tun_dns_has_no_svchost_leak_and_ru_geoip_routes_direct() {
+        let servers = servers();
+        let st = Settings::default();
+        let runtime = rt();
+        let res_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src-tauri/resources");
+        let mut params = input(&st, &servers, &servers[0].id, &runtime);
+        params.ruleset_dir = Some(&res_dir);
+        let cfg = build(&params).unwrap().singbox;
+
+        // Ни в обычном режиме, ни в exclude-режиме системный DNS Windows не утекает напрямую.
+        let dns_rules = cfg["dns"]["rules"].as_array().unwrap();
+        assert!(!dns_rules.iter().any(|r| r["process_name"].to_string().contains("svchost.exe")));
+        assert_eq!(cfg["dns"]["final"], "dns-remote");
+
+        // Перехват DNS покрывает и protocol=dns, и port=53.
+        let rules = cfg["route"]["rules"].as_array().unwrap();
+        assert_eq!(rules[1]["action"], "hijack-dns");
+        assert!(rules[1]["rules"].to_string().contains("\"port\":53"));
+
+        // geoip-ru пропускает российские сервисы на .com/.net напрямую, защищая Google/YouTube GGC.
+        if res_dir.join(RULESET_GEOIP_RU).exists() {
+            let geoip = rules
+                .iter()
+                .find(|r| r["outbound"] == TAG_DIRECT && r.to_string().contains("geoip-ru"))
+                .expect("geoip-ru direct rule");
+            assert!(!geoip.to_string().contains("domain_regex"));
+            assert!(geoip["rules"][1]["domain_suffix"].to_string().contains("youtube.com"));
+            assert_eq!(geoip["rules"][1]["invert"], true);
+        }
+        assert!(rules.iter().any(|r| r["outbound"] == TAG_DIRECT && r["domain_suffix"].to_string().contains("ozon.bank")));
     }
 
     #[test]

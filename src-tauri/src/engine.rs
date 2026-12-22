@@ -1944,21 +1944,36 @@ impl Engine {
     {
         use futures::stream::{self, StreamExt};
         let (base, secret) = self.clash_base();
-        let candidates = ids.into_iter().flat_map(|id| {
-            let parts = groups.get(&id).cloned().unwrap_or_else(|| vec![id.clone()]);
-            parts.into_iter().map(move |part| (id.clone(), part))
-        });
-        let probes = stream::iter(candidates).map(|(id, part)| {
-            let (base, secret) = (&base, &secret);
-            async move {
-                let ms = proxy_delay(&self.http, base, secret, &part, 3000).await?;
-                Some((id.clone(), ms, (part != id).then_some(part)))
+        let candidates: Vec<(String, String)> = ids
+            .into_iter()
+            .flat_map(|id| {
+                let parts = groups.get(&id).cloned().unwrap_or_else(|| vec![id.clone()]);
+                parts.into_iter().map(move |part| (id.clone(), part))
+            })
+            .collect();
+        // Два быстрых прохода: сначала основной адрес по всем кандидатам параллельно,
+        // запасной — только если основной ни у кого не ответил. Так мёртвые серверы
+        // не задерживают подбор двойным таймаутом.
+        for test_url in [URL_TEST, URL_TEST_ALT] {
+            if !self.same_gen(gen) {
+                return None;
             }
-        }).buffer_unordered(16);
-        futures::pin_mut!(probes);
-        while self.same_gen(gen) {
-            if let Some(result) = probes.next().await? {
-                return self.same_gen(gen).then_some(result);
+            let probes = stream::iter(candidates.iter().cloned())
+                .map(|(id, part)| {
+                    let (base, secret) = (&base, &secret);
+                    async move {
+                        let ms = proxy_delay_url(&self.http, base, secret, &part, 2500, test_url).await?;
+                        Some((id.clone(), ms, (part != id).then_some(part)))
+                    }
+                })
+                .buffer_unordered(24);
+            futures::pin_mut!(probes);
+            while self.same_gen(gen) {
+                match probes.next().await {
+                    Some(Some(result)) => return self.same_gen(gen).then_some(result),
+                    Some(None) => continue,
+                    None => break,
+                }
             }
         }
         None
@@ -1982,7 +1997,14 @@ impl Engine {
                 if let (Some(part), true) = (part, groups.contains_key(&id)) {
                     if self.clash_put(&id, &part).await.is_err() { return false; }
                 }
-                self.same_gen(gen) && self.clash_put(tag, &id).await.is_ok()
+                if !(self.same_gen(gen) && self.clash_put(tag, &id).await.is_ok()) {
+                    return false;
+                }
+                let _ = self.clash_put(TAG_PROXY, tag).await;
+                if eager {
+                    self.clash_close_connections().await;
+                }
+                true
             }
         };
         for (set, is_dom) in [(foreign, false), (dom, true)] {
@@ -2711,16 +2733,86 @@ impl Engine {
         clash_put_at(&self.http, &base, &secret, group, tag).await
     }
 
-    /// Задержка через работающее подключение, мс (для главного экрана).
-    pub async fn current_delay(&self) -> Option<i64> {
+    /// Закрывает зависшие соединения в sing-box после переключения с неработающего сервера.
+    async fn clash_close_connections(&self) {
+        let (base, secret) = self.clash_base();
+        let _ = self
+            .http
+            .delete(format!("{base}/connections"))
+            .bearer_auth(secret)
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await;
+    }
+
+    /// Активный конечный сервер (host, port, protocol) по Clash API:
+    /// проходит цепочку селекторов `proxy` → `auto`/`auto-*` → сервер (и часть группы).
+    async fn active_endpoint(&self, base: &str, secret: &str) -> Option<(String, u16, String)> {
+        let mut visited = vec![];
+        if let Ok(resp) = self
+            .http
+            .get(format!("{base}/proxies"))
+            .bearer_auth(secret)
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
         {
+            if let Ok(v) = resp.json::<serde_json::Value>().await {
+                if let Some(proxies) = v.get("proxies").and_then(|p| p.as_object()) {
+                    let mut cur = TAG_PROXY.to_string();
+                    for _ in 0..6 {
+                        let Some(next) = proxies
+                            .get(&cur)
+                            .and_then(|p| p.get("now"))
+                            .and_then(|n| n.as_str())
+                            .filter(|s| !s.is_empty())
+                        else {
+                            break;
+                        };
+                        if visited.iter().any(|x| x == next) {
+                            break;
+                        }
+                        visited.push(next.to_string());
+                        cur = next.to_string();
+                    }
+                }
+            }
+        }
+        let st = self.state.lock().unwrap();
+        let mut matched: Option<(Server, Option<String>)> = None;
+        for (i, tag) in visited.iter().enumerate() {
+            if let Some(s) = st
+                .subscriptions
+                .iter()
+                .flat_map(|sub| sub.servers.iter())
+                .find(|s| s.id == *tag)
+            {
+                let part = visited.get(i + 1).cloned();
+                matched = Some((s.clone(), part));
+            }
+        }
+        let (srv, part) = matched.or_else(|| Self::selected_server(&st).map(|s| (s, None)))?;
+        Some(endpoint_of(&srv, part.as_deref()))
+    }
+
+    /// Задержка через работающее подключение, мс (для главного экрана).
+    /// Сначала проверяет, что туннель отвечает, затем измеряет TCP-пинг до
+    /// активного сервера — так же, как кнопка «Проверить пинг».
+    pub async fn current_delay(&self) -> Option<i64> {
+        let bypass_tun = {
             let mut rt = self.rt.lock().unwrap();
             self.reap(&mut rt);
             if !Self::live(&rt) || rt.paused || rt.busy {
                 return None;
             }
+            PLATFORM == Platform::Windows && rt.mode == Mode::Tun
+        };
+        let ms = self.server_delay(TAG_PROXY).await?;
+        let (base, secret) = self.clash_base();
+        if let Some((host, port, proto)) = self.active_endpoint(&base, &secret).await {
+            return Some(display_delay(&host, port, &proto, ms, bypass_tun).await);
         }
-        self.server_delay(TAG_PROXY).await
+        Some(ms)
     }
 
     pub async fn traffic(&self) -> Option<Traffic> {
@@ -2996,13 +3088,7 @@ impl Engine {
                         None => 0,
                         Some((part, ms)) => {
                             let (host, port, proto) = endpoint_of(&s, Some(&part));
-                            if host.is_empty() || matches!(proto.as_str(), "hysteria" | "hysteria2" | "tuic") {
-                                ms
-                            } else {
-                                // Меньше 3 мс до зарубежного сервера не бывает — значит,
-                                // соединение перехватил чужой VPN; показываем проверку.
-                                tcp_rtt(&host, port, bypass_tun).await.filter(|r| *r >= 3).unwrap_or(ms)
-                            }
+                            display_delay(&host, port, &proto, ms, bypass_tun).await
                         }
                     };
                     self.rt.lock().unwrap().ping_partial.insert(s.id.clone(), shown);
@@ -3353,6 +3439,22 @@ fn enc(tag: &str) -> String {
         .collect()
 }
 
+/// Показываемая задержка сервера: для TCP-протоколов — время одного TCP-рукопожатия
+/// до сервера (как в других клиентах), для UDP или если измерение не удалось —
+/// задержка тестового запроса через туннель.
+async fn display_delay(host: &str, port: u16, proto: &str, http_ms: i64, bypass_tun: bool) -> i64 {
+    if host.is_empty() || matches!(proto, "hysteria" | "hysteria2" | "tuic") {
+        http_ms
+    } else {
+        // Меньше 3 мс до зарубежного сервера не бывает — значит,
+        // соединение перехватил чужой VPN; показываем проверку.
+        tcp_rtt(host, port, bypass_tun)
+            .await
+            .filter(|r| *r >= 3)
+            .unwrap_or(http_ms)
+    }
+}
+
 /// Время TCP-соединения с сервером, мс (на Windows в режиме TUN — мимо туннеля).
 async fn tcp_rtt(host: &str, port: u16, bypass_tun: bool) -> Option<i64> {
     let addr = tokio::net::lookup_host((host, port)).await.ok().and_then(|it| {
@@ -3636,6 +3738,47 @@ mod health_tests {
         st.subscriptions.pop();
         repair_selection(&mut st);
         assert_eq!(st.selected, Some(st.subscriptions[0].servers[0].id.clone()));
+    }
+
+    #[test]
+    fn active_endpoint_resolves_selector_chain_and_pinned_ip() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let dir = std::env::current_dir().unwrap().join(random_token());
+        std::fs::create_dir(&dir).unwrap();
+        let engine = synthetic_engine(&dir, None);
+        engine.add_manual("vless://u@de.example.com:8443?security=tls#DE").unwrap();
+        let srv_id = {
+            let mut st = engine.state.lock().unwrap();
+            let srv = &mut st.subscriptions[0].servers[0];
+            srv.pinned_ip = Some("198.51.100.42".into());
+            srv.id.clone()
+        };
+        let body = serde_json::json!({
+            "proxies": {
+                "proxy": { "now": "auto" },
+                "auto": { "now": srv_id }
+            }
+        })
+        .to_string();
+        let peer = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            assert!(line.contains("GET /proxies "));
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+        });
+        let base = format!("http://127.0.0.1:{port}");
+        let ep = tauri::async_runtime::block_on(engine.active_endpoint(&base, "sec"));
+        assert_eq!(ep, Some(("198.51.100.42".into(), 8443, "vless".into())));
+        peer.join().unwrap();
+        let _ = std::fs::remove_file(&engine.paths.state);
+        let _ = std::fs::remove_dir(dir);
     }
 
     #[test]
