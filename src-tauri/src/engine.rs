@@ -125,6 +125,9 @@ pub struct ServerIp {
     /// Исходная строка из `extra_addresses`, если этот адрес добавил пользователь.
     #[serde(default)]
     pub custom: Option<String>,
+    /// Порт узла (если отличается от основного порта сервера, например в балансировщике).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -541,9 +544,22 @@ impl Engine {
         }
         let mut found = 0;
         for s in &mut f.servers {
-            if let Some(alts) = map.get(&s.address) {
-                s.auto_addresses = alts.clone();
-                found += 1;
+            let alts = map
+                .get(&s.address)
+                .or_else(|| map.iter().find(|(k, _)| k.eq_ignore_ascii_case(&s.address)).map(|(_, v)| v));
+            if let Some(alts) = alts {
+                let mut added = false;
+                for a in alts {
+                    if !a.eq_ignore_ascii_case(&s.address)
+                        && !s.auto_addresses.iter().any(|x| x.eq_ignore_ascii_case(a))
+                    {
+                        s.auto_addresses.push(a.clone());
+                        added = true;
+                    }
+                }
+                if added {
+                    found += 1;
+                }
             }
         }
         if found > 0 {
@@ -2469,7 +2485,8 @@ impl Engine {
     }
 
     /// Адреса сервера для списка выбора IP: основной адрес (с разрешённым
-    /// доменом), найденные провайдерские и добавленные пользователем.
+    /// доменом), узлы балансировщика Xray, найденные провайдерские и добавленные
+    /// пользователем адреса.
     pub async fn server_ips(&self, id: &str) -> Vec<ServerIp> {
         let found = {
             let st = self.state.lock().unwrap();
@@ -2477,73 +2494,74 @@ impl Engine {
                 .iter()
                 .flat_map(|s| s.servers.iter())
                 .find(|x| x.id == id)
-                .map(|x| (x.address.clone(), x.port, x.extra_addresses.clone(), x.auto_addresses.clone()))
+                .map(|x| {
+                    (
+                        x.address.clone(),
+                        x.port,
+                        x.extra_addresses.clone(),
+                        x.auto_addresses.clone(),
+                        x.xray.clone(),
+                    )
+                })
         };
-        let Some((address, port, extra, auto)) = found else { return vec![]; };
-        let mut out: Vec<ServerIp> = vec![];
-        if address.parse::<std::net::IpAddr>().is_ok() {
-            out.push(ServerIp { host: String::new(), ip: address.clone(), custom: None });
-        } else {
-            // Домен может отдавать несколько A-записей — показываем все.
-            let host = address.clone();
-            let ips = tokio::time::timeout(Duration::from_secs(5), async move {
-                let mut out: Vec<String> = vec![];
-                if let Ok(addrs) = tokio::net::lookup_host((host.as_str(), port)).await {
-                    for a in addrs {
-                        let s = a.ip().to_string();
-                        if !out.contains(&s) {
-                            out.push(s);
-                        }
-                    }
-                }
-                out
-            })
-            .await
+        let Some((address, port, extra, auto, xray)) = found else { return vec![]; };
+        let xray_eps = xray
+            .as_ref()
+            .map(tunnelka_core::xray::balancer_endpoints)
             .unwrap_or_default();
-            if ips.is_empty() {
-                // Домен не разрешился — всё равно показываем его в списке.
-                out.push(ServerIp { host: address.clone(), ip: String::new(), custom: None });
-            } else {
-                for ip in ips {
-                    out.push(ServerIp { host: address.clone(), ip, custom: None });
-                }
-            }
-        }
-        let entries = extra
-            .iter()
-            .map(|e| (e.as_str(), Some(e.clone())))
-            .chain(auto.iter().map(|e| (e.as_str(), None)));
-        for (raw, custom) in entries {
+
+        // Собираем кандидатов в стабильном порядке без дублей.
+        let mut candidates: Vec<(String, u16, Option<String>)> = vec![];
+        let mut push_cand = |raw: &str, ep_port: u16, custom: Option<String>| {
             let e = raw.trim();
-            if e.is_empty() || e == address.as_str() || out.iter().any(|o| o.ip == e || (!o.host.is_empty() && o.host == e && o.ip.is_empty())) {
-                continue;
+            if e.is_empty() {
+                return;
             }
+            let p = if ep_port == 0 { port } else { ep_port };
+            if candidates.iter().any(|(a, cp, _)| a.eq_ignore_ascii_case(e) && *cp == p) {
+                return;
+            }
+            candidates.push((e.to_string(), p, custom));
+        };
+        push_cand(&address, port, None);
+        for e in &extra {
+            push_cand(e, port, Some(e.clone()));
+        }
+        for (ep_addr, ep_port) in &xray_eps {
+            push_cand(ep_addr, *ep_port, None);
+        }
+        for e in &auto {
+            push_cand(e, port, None);
+        }
+
+        // Разрешаем все доменные кандидаты параллельно (с опорой на dns.hosts Xray
+        // и запасным DoH, если системный DNS не ответил).
+        let xray_ref = xray.as_ref();
+        let resolved: Vec<Vec<String>> = join_all(candidates.iter().map(|(e, ep_port, _)| async move {
             if e.parse::<std::net::IpAddr>().is_ok() {
-                out.push(ServerIp { host: String::new(), ip: e.to_string(), custom });
+                return vec![e.clone()];
+            }
+            resolve_server_host(e, *ep_port, xray_ref).await
+        }))
+        .await;
+
+        let mut out: Vec<ServerIp> = vec![];
+        for ((e, ep_port, custom), ips) in candidates.into_iter().zip(resolved) {
+            let opt_port = (ep_port != port).then_some(ep_port);
+            if e.parse::<std::net::IpAddr>().is_ok() {
+                if !out.iter().any(|o| o.ip == e && o.port == opt_port) {
+                    out.push(ServerIp { host: String::new(), ip: e, custom, port: opt_port });
+                }
                 continue;
             }
-            // Дополнительный адрес — домен: разрешаем его, чтобы в списке были IP.
-            let ips = tokio::time::timeout(Duration::from_secs(5), async move {
-                let mut v: Vec<String> = vec![];
-                if let Ok(addrs) = tokio::net::lookup_host((e, port)).await {
-                    for a in addrs {
-                        let s = a.ip().to_string();
-                        if !v.contains(&s) {
-                            v.push(s);
-                        }
-                    }
-                }
-                v
-            })
-            .await
-            .unwrap_or_default();
             if ips.is_empty() {
-                // Не разрешился — показываем домен как есть.
-                out.push(ServerIp { host: e.to_string(), ip: String::new(), custom });
+                if !out.iter().any(|o| o.host.eq_ignore_ascii_case(&e) && o.ip.is_empty() && o.port == opt_port) {
+                    out.push(ServerIp { host: e, ip: String::new(), custom, port: opt_port });
+                }
             } else {
                 for ip in ips {
-                    if !out.iter().any(|o| o.ip == ip) {
-                        out.push(ServerIp { host: e.to_string(), ip, custom: custom.clone() });
+                    if !out.iter().any(|o| o.ip == ip && o.port == opt_port) {
+                        out.push(ServerIp { host: e.clone(), ip, custom: custom.clone(), port: opt_port });
                     }
                 }
             }
@@ -3210,6 +3228,44 @@ impl Engine {
     }
 }
 
+/// Разрешает домен VPN-сервера в список IP: сначала статические `dns.hosts` из
+/// конфига Xray, затем системный резолвер (в Windows TUN домены серверов идут
+/// через `dns-direct`), и как запасной путь — DoH, если системный DNS не ответил.
+async fn resolve_server_host(host: &str, port: u16, xray: Option<&serde_json::Value>) -> Vec<String> {
+    let mut out: Vec<String> = xray
+        .map(|xv| tunnelka_core::xray::dns_host_ips(xv, host))
+        .unwrap_or_default();
+    let host_owned = host.to_string();
+    let sys_ips = tokio::time::timeout(Duration::from_secs(5), async move {
+        let mut v: Vec<String> = vec![];
+        if let Ok(addrs) = tokio::net::lookup_host((host_owned.as_str(), port)).await {
+            for a in addrs {
+                let s = a.ip().to_string();
+                if !v.contains(&s) {
+                    v.push(s);
+                }
+            }
+        }
+        v
+    })
+    .await
+    .unwrap_or_default();
+    for ip in sys_ips {
+        if !out.contains(&ip) {
+            out.push(ip);
+        }
+    }
+    if out.is_empty() {
+        for ip in subscription::doh_resolve(host).await {
+            let s = ip.to_string();
+            if !out.contains(&s) {
+                out.push(s);
+            }
+        }
+    }
+    out
+}
+
 /// Репозиторий с выпусками приложения.
 const REPO: &str = "ImVl1/Tunnelka_VPN";
 
@@ -3792,5 +3848,46 @@ mod health_tests {
         assert_eq!(normalize_host_or_ip("bad:host:name"), None);
         assert_eq!(normalize_host_or_ip("999.1.1.1"), None);
         assert_eq!(normalize_host_or_ip("-bad.com"), None);
+    }
+
+    #[test]
+    fn server_ips_includes_xray_balancer_and_dns_hosts() {
+        let dir = std::env::current_dir().unwrap().join(random_token());
+        std::fs::create_dir(&dir).unwrap();
+        let engine = synthetic_engine(&dir, None);
+        let body = serde_json::json!([{
+            "remarks": "🇳🇱 Multi",
+            "dns": {"hosts": {"edge.invalid": ["198.51.100.10", "198.51.100.11"]}},
+            "outbounds": [
+                {"tag": "node-1", "protocol": "vless", "settings": {"address": "edge.invalid", "port": 443, "id": "u1"}},
+                {"tag": "node-2", "protocol": "vless", "settings": {"address": "203.0.113.20", "port": 8443, "id": "u2"}},
+                {"tag": "node-3", "protocol": "vless", "settings": {"address": "203.0.113.30", "port": 443, "id": "u3"}}
+            ],
+            "routing": {
+                "balancers": [{"tag": "auto", "selector": ["node-"]}],
+                "rules": [{"type": "field", "network": "tcp,udp", "balancerTag": "auto"}]
+            }
+        }])
+        .to_string();
+        engine.add_manual(&body).unwrap();
+        let srv_id = {
+            let mut st = engine.state.lock().unwrap();
+            // Имитируем старый state.json, где auto_addresses ещё не был заполнен:
+            // server_ips должен всё равно извлечь узлы из x.xray.
+            st.subscriptions[0].servers[0].auto_addresses.clear();
+            st.subscriptions[0].servers[0].id.clone()
+        };
+        let ips = tauri::async_runtime::block_on(engine.server_ips(&srv_id));
+        assert_eq!(
+            ips,
+            vec![
+                ServerIp { host: "edge.invalid".into(), ip: "198.51.100.10".into(), custom: None, port: None },
+                ServerIp { host: "edge.invalid".into(), ip: "198.51.100.11".into(), custom: None, port: None },
+                ServerIp { host: String::new(), ip: "203.0.113.20".into(), custom: None, port: Some(8443) },
+                ServerIp { host: String::new(), ip: "203.0.113.30".into(), custom: None, port: None },
+            ]
+        );
+        let _ = std::fs::remove_file(&engine.paths.state);
+        let _ = std::fs::remove_dir(dir);
     }
 }

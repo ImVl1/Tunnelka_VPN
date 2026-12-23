@@ -485,15 +485,31 @@ pub fn primary(v: &Value) -> &Value {
 /// Заменяет адрес сервера (`settings.address` или первый элемент `vnext`/`servers`)
 /// у целевого прокси-outbound'а на закреплённый IP/хост.
 /// DNS-серверы внутри `bundle["dns"]` и промежуточные узлы цепочек (`dialerProxy`)
-/// не затрагиваются; если это балансировщик, он сворачивается к основному узлу.
+/// не затрагиваются; если это балансировщик, сначала ищется его участник с тем же
+/// адресом (чтобы сохранить его порт, ключи, SNI и цепочку), иначе сворачивается к основному узлу.
 /// SNI (`serverName`) сохраняется доменным, чтобы не ломалась проверка сертификата.
 pub fn pin_addresses(v: &mut Value, ip: &str) {
     if is_bundle(v) {
         if v.get("balancer").is_some() {
-            let list: Vec<&Value> = v["outbounds"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
-            let main_tag = primary(v)["tag"].as_str().unwrap_or("").to_string();
-            if !main_tag.is_empty() {
-                *v = sub_bundle(v, &list, &main_tag);
+            let parts = expand(v);
+            if let Some(exact) = parts
+                .iter()
+                .find(|part| outbound_endpoint(primary(part)).0.eq_ignore_ascii_case(ip))
+            {
+                *v = exact.clone();
+                return;
+            }
+            if let Some(by_host) = parts.iter().find(|part| {
+                let host = outbound_endpoint(primary(part)).0;
+                !host.is_empty() && dns_host_ips(v, &host).iter().any(|h| h.eq_ignore_ascii_case(ip))
+            }) {
+                *v = by_host.clone();
+            } else {
+                let list: Vec<&Value> = v["outbounds"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
+                let main_tag = primary(v)["tag"].as_str().unwrap_or("").to_string();
+                if !main_tag.is_empty() {
+                    *v = sub_bundle(v, &list, &main_tag);
+                }
             }
         }
         let main_tag = primary(v)["tag"].as_str().map(|s| s.to_string());
@@ -509,6 +525,53 @@ pub fn pin_addresses(v: &mut Value, ip: &str) {
     } else {
         pin_single_outbound(v, ip);
     }
+}
+
+/// Все уникальные эндпоинты `(адрес, порт)` участников связки/балансировщика Xray.
+pub fn balancer_endpoints(v: &Value) -> Vec<(String, u16)> {
+    let mut out: Vec<(String, u16)> = vec![];
+    for part in expand(v) {
+        let (addr, port) = outbound_endpoint(primary(&part));
+        let addr = addr.trim().to_string();
+        if addr.is_empty() {
+            continue;
+        }
+        if !out.iter().any(|(a, p)| a.eq_ignore_ascii_case(&addr) && *p == port) {
+            out.push((addr, port));
+        }
+    }
+    out
+}
+
+/// Статические IP из `bundle["dns"]["hosts"]` для указанного домена.
+pub fn dns_host_ips(v: &Value, host: &str) -> Vec<String> {
+    let Some(hosts) = v.pointer("/dns/hosts").and_then(|h| h.as_object()) else {
+        return vec![];
+    };
+    let mut out = vec![];
+    for (k, val) in hosts {
+        if !k.eq_ignore_ascii_case(host) {
+            continue;
+        }
+        match val {
+            Value::String(s) => {
+                if s.parse::<std::net::IpAddr>().is_ok() && !out.contains(s) {
+                    out.push(s.clone());
+                }
+            }
+            Value::Array(arr) => {
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        if s.parse::<std::net::IpAddr>().is_ok() && !out.iter().any(|x| x == s) {
+                            out.push(s.to_string());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 fn pin_single_outbound(ob: &mut Value, ip: &str) {
@@ -563,8 +626,10 @@ pub fn hosts(v: &Value) -> Vec<String> {
         .collect()
 }
 
-/// hosts и DNS-серверы конфига. Записи с geosite/geoip пропускаются: баз
-/// Xray в приложении нет, а без них Xray не запустится.
+/// Закреплённые адреса (`dns.hosts`) конфига. Записи с geosite/geoip
+/// пропускаются: баз Xray в приложении нет, а без них Xray не запустится.
+/// DNS-серверы подписки не сохраняются — для адресов серверов Xray использует
+/// прямой DNS из настроек приложения.
 fn dns_of(cfg: &Value) -> Option<Value> {
     let d = cfg.get("dns")?;
     let geo = |s: &str| s.starts_with("geosite:") || s.starts_with("geoip:") || s.starts_with("ext:");
@@ -576,42 +641,10 @@ fn dns_of(cfg: &Value) -> Option<Value> {
             }
         }
     }
-    let mut servers = vec![];
-    for sv in d.get("servers").and_then(|s| s.as_array()).into_iter().flatten() {
-        let addr = match sv {
-            Value::String(a) => Some(sv.clone()).filter(|_| !a.is_empty()),
-            Value::Object(o) => {
-                // Серверы только для отдельных доменов не переносим.
-                let scoped = o.get("domains").and_then(|d| d.as_array()).map(|a| !a.is_empty()).unwrap_or(false);
-                match o.get("address").and_then(|a| a.as_str()) {
-                    Some(a) if !scoped => {
-                        let mut m = Map::new();
-                        m.insert("address".into(), json!(a));
-                        if let Some(p) = o.get("port") {
-                            m.insert("port".into(), p.clone());
-                        }
-                        Some(Value::Object(m))
-                    }
-                    _ => None,
-                }
-            }
-            _ => None,
-        };
-        let skip = addr
-            .as_ref()
-            .map(|a| {
-                let s = a.as_str().or_else(|| a["address"].as_str()).unwrap_or("");
-                s == "fakedns" || s.is_empty()
-            })
-            .unwrap_or(true);
-        if !skip {
-            servers.push(addr.unwrap());
-        }
-    }
-    if hosts.is_empty() && servers.is_empty() {
+    if hosts.is_empty() {
         return None;
     }
-    Some(json!({"hosts": hosts, "servers": servers}))
+    Some(json!({"hosts": hosts}))
 }
 
 /// Адрес и порт сервера из outbound Xray (плоский формат или vnext/servers).
@@ -1003,8 +1036,8 @@ mod tests {
         assert_eq!(b["outbounds"].as_array().unwrap().len(), 1);
     }
 
-    /// hosts и DNS-серверы конфига переносятся, geosite — нет; прямой выход —
-    /// первый, и DNS самого Xray идёт через него.
+    /// hosts конфига переносятся (кроме geosite), а DNS-серверы подписки не
+    /// сохраняются и не используются; прямой выход — только для DNS самого Xray.
     #[test]
     fn xray_json_dns() {
         let cfg = json!({"outbounds": [
@@ -1012,6 +1045,8 @@ mod tests {
             "dns": {"hosts": {"nl.example.com": "5.6.7.8", "geosite:category-ads-all": "127.0.0.1"},
                     "servers": ["https://1.1.1.1/dns-query", {"address": "8.8.8.8", "domains": ["geosite:google"]}, "fakedns"]}});
         let (_, b) = outbound_from_config(&cfg).unwrap();
+        assert!(b["dns"].get("servers").is_none(), "DNS-серверы подписки не сохраняются в связку");
+        assert_eq!(b["dns"]["hosts"]["nl.example.com"], "5.6.7.8");
         let x = build_config(&[XrayEntry { tag: "s", port: 1, outbound: &b }], "77.88.8.8", false, "warn", ("u", "p"));
         assert_eq!(x["outbounds"][0]["tag"], "block");
         assert_eq!(x["outbounds"][1]["tag"], "direct");
@@ -1030,17 +1065,45 @@ mod tests {
                 {"tag": "exit", "protocol": "vless", "settings": {"vnext": [{"address": "de.example.com", "port": 443, "users": [{"id": "u"}]}]},
                  "streamSettings": {"network": "tcp", "security": "tls", "tlsSettings": {}, "sockopt": {"dialerProxy": "relay"}}}
             ],
-            "dns": {"servers": [{"address": "8.8.8.8"}]},
+            "dns": {"hosts": {"ru.example.com": "198.51.100.1"}, "servers": [{"address": "8.8.8.8"}]},
             "routing": {"rules": [{"type": "field", "network": "tcp,udp", "outboundTag": "exit"}]}
         });
         let (_, mut b) = outbound_from_config(&cfg).unwrap();
         pin_addresses(&mut b, "203.0.113.10");
-        assert_eq!(b["dns"]["servers"][0]["address"], "8.8.8.8");
+        assert_eq!(b["dns"]["hosts"]["ru.example.com"], "198.51.100.1");
+        assert!(b["dns"].get("servers").is_none());
         let outs = b["outbounds"].as_array().unwrap();
         let relay = outs.iter().find(|o| o["tag"] == "relay").unwrap();
         let exit = outs.iter().find(|o| o["tag"] == "exit").unwrap();
         assert_eq!(outbound_endpoint(relay).0, "ru.example.com");
         assert_eq!(outbound_endpoint(exit).0, "203.0.113.10");
         assert_eq!(exit["streamSettings"]["tlsSettings"]["serverName"], "de.example.com");
+    }
+
+    #[test]
+    fn pin_addresses_selects_matching_balancer_member() {
+        let cfg = json!({
+            "outbounds": [
+                {"tag": "node-1", "protocol": "vless", "settings": {"address": "198.51.100.1", "port": 443, "id": "u1"},
+                 "streamSettings": {"network": "raw", "security": "reality", "realitySettings": {"serverName": "a.example.com", "password": "k1"}}},
+                {"tag": "node-2", "protocol": "vless", "settings": {"address": "198.51.100.2", "port": 8443, "id": "u2"},
+                 "streamSettings": {"network": "xhttp", "security": "reality", "realitySettings": {"serverName": "b.example.com", "password": "k2"}}}
+            ],
+            "routing": {
+                "balancers": [{"tag": "auto", "selector": ["node-"]}],
+                "rules": [{"type": "field", "network": "tcp,udp", "balancerTag": "auto"}]
+            }
+        });
+        let (_, mut b) = outbound_from_config(&cfg).unwrap();
+        assert_eq!(
+            balancer_endpoints(&b),
+            vec![("198.51.100.1".into(), 443), ("198.51.100.2".into(), 8443)]
+        );
+        pin_addresses(&mut b, "198.51.100.2");
+        assert!(b.get("balancer").is_none(), "при закреплении балансировщик сворачивается к выбранному узлу");
+        let main = primary(&b);
+        assert_eq!(outbound_endpoint(main), ("198.51.100.2".into(), 8443));
+        assert_eq!(main["settings"]["id"], "u2");
+        assert_eq!(main["streamSettings"]["realitySettings"]["serverName"], "b.example.com");
     }
 }

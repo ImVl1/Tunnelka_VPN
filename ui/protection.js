@@ -14,11 +14,12 @@ function protectionSummary(status, settings) {
     : rules ? "По правилам маршрутизации" : "VPN по умолчанию";
   const traffic = proxy ? `Системный прокси 127.0.0.1:${status.mixed_port} · без пароля`
     : `${android ? "Android VPN" : "TUN"} · ${scope}`;
-  const dns = !live ? (status?.busy ? "Проверяем настройки…" : "VPN не активен")
+  const baseDns = !live ? (status?.busy ? "Проверяем настройки…" : "VPN не активен")
     : proxy ? "Только для трафика через прокси. Другие запросы обрабатывает система."
     : include ? "Для выбранных приложений по правилам VPN. Остальные запросы по умолчанию идут напрямую."
     : exclude || rules ? "По правилам VPN. Для исключений и служебных запросов возможен прямой DNS."
     : "Через VPN по умолчанию. Служебные запросы могут идти напрямую.";
+  const dns = live && settings?.block_ads ? `${baseDns} Блокировка рекламы: AdGuard DNS.` : baseDns;
 
   let warning = false;
   let firewall = "";

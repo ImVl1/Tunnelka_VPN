@@ -338,6 +338,27 @@ fn regex_escape(s: &str) -> String {
 // DNS
 // ---------------------------------------------------------------------------
 
+/// DNS-over-HTTPS AdGuard для блокировки рекламы (используется при `Settings::block_ads`).
+pub const ADGUARD_DOH: &str = "https://dns.adguard-dns.com/dns-query";
+const ADGUARD_HOST: &str = "dns.adguard-dns.com";
+const ADGUARD_IPS: &[&str] = &["94.140.14.14", "94.140.15.15"];
+
+fn remote_dns_server(tag: &str, st: &Settings, detour: Option<&str>) -> (Value, bool) {
+    if st.block_ads {
+        let mut s = Map::new();
+        s.insert("type".into(), json!("https"));
+        s.insert("tag".into(), json!(tag));
+        s.insert("server".into(), json!(ADGUARD_HOST));
+        if let Some(d) = detour {
+            s.insert("detour".into(), json!(d));
+        }
+        s.insert("domain_resolver".into(), json!("dns-adguard"));
+        (Value::Object(s), false)
+    } else {
+        dns_server(tag, &st.dns_remote, detour)
+    }
+}
+
 /// `https://1.1.1.1/dns-query`, `tls://dns.google`, `8.8.8.8`, `udp://9.9.9.9:53`, `local`.
 fn dns_server(tag: &str, addr: &str, detour: Option<&str>) -> (Value, bool) {
     let addr = addr.trim();
@@ -400,13 +421,26 @@ pub fn build(input: &BuildInput) -> Result<Built, String> {
     let mut outbounds = vec![];
     let mut tags = vec![];
     let mut xray_entries: Vec<(String, u16, Value)> = vec![];
-    let mut xray_hosts: Vec<String> = vec![];
+    let mut server_hosts: Vec<String> = vec![];
+    let mut add_server_host = |raw: &str| {
+        let h = raw.trim().trim_end_matches('.').to_ascii_lowercase();
+        if !h.is_empty() && h.parse::<std::net::IpAddr>().is_err() && !server_hosts.contains(&h) {
+            server_hosts.push(h);
+        }
+    };
     let mut groups = std::collections::HashMap::new();
     let mut seen = std::collections::HashSet::new();
     for s in &input.servers {
         // Один и тот же сервер может быть в нескольких подписках.
         if !seen.insert(s.id.clone()) {
             continue;
+        }
+        add_server_host(&s.address);
+        for extra in s.auto_addresses.iter().chain(s.extra_addresses.iter()) {
+            add_server_host(extra);
+        }
+        if let Some(ip) = &s.pinned_ip {
+            add_server_host(ip);
         }
         let ob = if uses_xray(s, st) {
             if input.xray_process.is_none() {
@@ -420,7 +454,9 @@ pub fn build(input: &BuildInput) -> Result<Built, String> {
             if let Some(ip) = &s.pinned_ip {
                 xray::pin_addresses(&mut xv, ip);
             }
-            xray_hosts.extend(xray::hosts(&xv));
+            for h in xray::hosts(&xv) {
+                add_server_host(&h);
+            }
             let parts = xray::expand(&xv);
             let socks = |tag: &str, port: u16| {
                 json!({
@@ -664,7 +700,7 @@ pub fn build(input: &BuildInput) -> Result<Built, String> {
         } else if let Some(id) = rule.server.as_ref().filter(|id| tags.contains(id)) {
             let dns_tag = format!("dns-app-{id}");
             if !app_dns_servers.iter().any(|s: &Value| s["tag"] == dns_tag) {
-                let (server, _) = dns_server(&dns_tag, &st.dns_remote, Some(id));
+                let (server, _) = remote_dns_server(&dns_tag, st, Some(id));
                 app_dns_servers.push(server);
             }
             let mut dns_match = fields.clone();
@@ -707,7 +743,7 @@ pub fn build(input: &BuildInput) -> Result<Built, String> {
             if !m.is_empty(false) {
                 let dns_tag = format!("dns-app-{id}");
                 if !app_dns_servers.iter().any(|s: &Value| s["tag"] == dns_tag) {
-                    let (server, _) = dns_server(&dns_tag, &st.dns_remote, Some(id));
+                    let (server, _) = remote_dns_server(&dns_tag, st, Some(id));
                     app_dns_servers.push(server);
                 }
                 let mut dns_match = m.fields(false);
@@ -736,21 +772,29 @@ pub fn build(input: &BuildInput) -> Result<Built, String> {
     } else {
         st.dns_direct.as_str()
     };
-    let (remote, r_boot) = dns_server("dns-remote", &st.dns_remote, Some(TAG_PROXY));
+    let (remote, r_boot) = remote_dns_server("dns-remote", st, Some(TAG_PROXY));
     let (direct, d_boot) = dns_server("dns-direct", dns_direct_addr, None);
     let mut dns_servers = vec![remote, direct];
+    if st.block_ads {
+        dns_servers.push(json!({
+            "type": "hosts",
+            "tag": "dns-adguard",
+            "predefined": { ADGUARD_HOST: ADGUARD_IPS }
+        }));
+    }
     if r_boot || d_boot {
         dns_servers.push(json!({"type": "udp", "tag": "dns-bootstrap", "server": plain_dns_ip(dns_direct_addr)}));
     }
     dns_servers.extend(app_dns_servers);
     let mut dns_rules = app_dns_rules;
     let xray_used = !xray_entries.is_empty();
+    if !server_hosts.is_empty() {
+        // Адреса самих VPN-серверов (включая дополнительные адреса мультисерверов
+        // и домены Xray) всегда разрешаем напрямую: без петли и без искажения
+        // списка IP из-за географии выходного узла, но без утечки обычного DNS.
+        dns_rules.push(json!({"domain": server_hosts, "server": "dns-direct"}));
+    }
     if xray_used {
-        // Адреса серверов Xray всегда разрешаем напрямую, иначе будет петля:
-        // чтобы подключиться к серверу, нужен DNS, а DNS идёт через этот же сервер.
-        if !xray_hosts.is_empty() {
-            dns_rules.push(json!({"domain": xray_hosts, "server": "dns-direct"}));
-        }
         if let (Some(p), false) = (input.xray_process, android) {
             dns_rules.push(json!({"process_name": [p], "server": "dns-direct"}));
         }
@@ -1166,12 +1210,14 @@ mod tests {
             }
             // Системный резолвер Windows (svchost.exe) не должен обходить VPN и правила сайтов.
             assert!(!dns_rules.iter().any(|r| r["process_name"].to_string().contains("svchost.exe")));
-            assert_eq!(dns_rules[0]["domain_suffix"][0], "openai.com");
-            assert_eq!(dns_rules[0]["server"], format!("dns-app-{}", servers[1].id));
-            assert_eq!(dns_rules[1]["domain_suffix"][0], "ads.example.com");
-            assert_eq!(dns_rules[1]["action"], "reject");
-            assert_eq!(dns_rules[2]["domain_suffix"][0], "stale.example.com");
+            assert_eq!(dns_rules[0]["server"], "dns-direct");
+            assert!(dns_rules[0]["domain"].to_string().contains("a.example.com"));
+            assert_eq!(dns_rules[1]["domain_suffix"][0], "openai.com");
+            assert_eq!(dns_rules[1]["server"], format!("dns-app-{}", servers[1].id));
+            assert_eq!(dns_rules[2]["domain_suffix"][0], "ads.example.com");
             assert_eq!(dns_rules[2]["action"], "reject");
+            assert_eq!(dns_rules[3]["domain_suffix"][0], "stale.example.com");
+            assert_eq!(dns_rules[3]["action"], "reject");
         }
     }
 
@@ -1478,5 +1524,58 @@ mod tests {
         assert_eq!(plain_dns_ip("https://[2606:4700:4700::1111]:443/dns-query"), "2606:4700:4700::1111");
         assert_eq!(plain_dns_ip("8.8.8.8:53"), "8.8.8.8");
         assert_eq!(plain_dns_ip("https://dns.yandex.ru/dns-query"), "77.88.8.8");
+    }
+
+    #[test]
+    fn block_ads_uses_adguard_doh_and_defaults_off() {
+        let mut st = Settings::default();
+        assert!(!st.block_ads, "блокировка рекламы должна быть выключена по умолчанию");
+        let s = servers();
+        let r = rt();
+        let cfg_off = build(&input(&st, &s, "auto", &r)).unwrap().singbox;
+        assert_eq!(cfg_off["dns"]["servers"][0]["server"], "1.1.1.1");
+        assert!(cfg_off["dns"]["servers"].as_array().unwrap().iter().all(|d| d["tag"] != "dns-adguard"));
+
+        st.block_ads = true;
+        st.split.site_routes = vec![crate::model::SiteRoute {
+            site: "example.org".into(),
+            server: Some(s[1].id.clone()),
+        }];
+        let cfg_on = build(&input(&st, &s, "auto", &r)).unwrap().singbox;
+        let dns_servers = cfg_on["dns"]["servers"].as_array().unwrap();
+        assert_eq!(dns_servers[0]["tag"], "dns-remote");
+        assert_eq!(dns_servers[0]["type"], "https");
+        assert_eq!(dns_servers[0]["server"], ADGUARD_HOST);
+        assert_eq!(dns_servers[0]["detour"], TAG_PROXY);
+        assert_eq!(dns_servers[0]["domain_resolver"], "dns-adguard");
+        let hosts = dns_servers.iter().find(|d| d["tag"] == "dns-adguard").expect("dns-adguard hosts");
+        assert_eq!(hosts["type"], "hosts");
+        assert_eq!(hosts["predefined"][ADGUARD_HOST], json!(ADGUARD_IPS));
+        let app_dns = dns_servers
+            .iter()
+            .find(|d| d["tag"] == format!("dns-app-{}", s[1].id))
+            .expect("pinned server DNS should also use AdGuard");
+        assert_eq!(app_dns["server"], ADGUARD_HOST);
+        assert_eq!(app_dns["domain_resolver"], "dns-adguard");
+    }
+
+    #[test]
+    fn server_domains_resolve_via_direct_dns_without_svchost_leak() {
+        let mut s = servers();
+        s[0].auto_addresses = vec!["multi-2.example.com".into(), "198.51.100.5".into()];
+        s[0].extra_addresses = vec!["custom.example.com".into()];
+        let st = Settings::default();
+        let r = rt();
+        let cfg = build(&input(&st, &s, &s[0].id, &r)).unwrap().singbox;
+        let dns_rules = cfg["dns"]["rules"].as_array().unwrap();
+        assert!(!dns_rules.iter().any(|r| r["process_name"].to_string().contains("svchost.exe")));
+        let domains = dns_rules[0]["domain"].as_array().unwrap();
+        let names: Vec<&str> = domains.iter().filter_map(|v| v.as_str()).collect();
+        assert_eq!(dns_rules[0]["server"], "dns-direct");
+        assert!(names.contains(&"a.example.com"));
+        assert!(names.contains(&"b.example.com"));
+        assert!(names.contains(&"multi-2.example.com"));
+        assert!(names.contains(&"custom.example.com"));
+        assert!(!names.contains(&"198.51.100.5"), "IP-адреса не должны попадать в domain-правило");
     }
 }

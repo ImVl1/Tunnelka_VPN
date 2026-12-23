@@ -10,8 +10,12 @@ let pings = {};           // id сервера → мс (0 — нет ответ
 const serverIps = new Map();   // id сервера → { sig, list: [{host, ip}] }
 const ipPings = {};            // `id|адрес` → мс конкретного адреса
 const ipsBusy = new Set();     // id/ключи, которые сейчас резолвятся или пингуются
+const ipsInFlight = new Map(); // id сервера → Promise<boolean> активного запроса адресов
 let openIpMenu = null;         // id сервера с раскрытым списком IP
 let addingIpFor = null;        // id сервера, у которого открыто поле «добавить адрес»
+const RECENT_SERVERS_KEY = "tunnelka.recent-servers.v1";
+const RECENT_LIMIT = 20;
+let recentServers = loadRecentServers(); // subId → [serverId, ...] (свежие первыми)
 let activeSub = null;     // открытая вкладка подписки
 let lastTraffic = null;   // { up, down, t }
 let view = "home";
@@ -85,6 +89,57 @@ function selectedSubId() {
   if (!sel || sel === "auto+") return null;
   if (sel.startsWith("auto:")) return sel.slice(5);
   return data.subscriptions.find((s) => s.servers.some((x) => x.id === sel))?.id ?? null;
+}
+
+function loadRecentServers() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(RECENT_SERVERS_KEY) || "{}");
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+    const out = {};
+    for (const [subId, ids] of Object.entries(raw)) {
+      if (Array.isArray(ids)) out[subId] = ids.filter((x) => typeof x === "string").slice(0, RECENT_LIMIT);
+    }
+    return out;
+  } catch { return {}; }
+}
+
+function saveRecentServers() {
+  try { localStorage.setItem(RECENT_SERVERS_KEY, JSON.stringify(recentServers)); }
+  catch { /* storage unavailable */ }
+}
+
+function recordRecentServer(serverId) {
+  if (!data || !serverId || serverId === "auto+" || serverId.startsWith("auto:")) return false;
+  const sub = data.subscriptions.find((g) => g.servers.some((s) => s.id === serverId));
+  if (!sub) return false;
+  const prev = recentServers[sub.id] ?? [];
+  if (prev[0] === serverId) return false;
+  recentServers[sub.id] = [serverId, ...prev.filter((id) => id !== serverId)].slice(0, RECENT_LIMIT);
+  saveRecentServers();
+  return true;
+}
+
+function homeServersFor(sub, limit = 6) {
+  if (!sub) return [];
+  const byId = new Map(sub.servers.map((s) => [s.id, s]));
+  const picked = [];
+  const seen = new Set();
+  for (const id of recentServers[sub.id] ?? []) {
+    const srv = byId.get(id);
+    if (srv && !seen.has(srv.id)) {
+      picked.push(srv);
+      seen.add(srv.id);
+      if (picked.length >= limit) return picked;
+    }
+  }
+  for (const srv of sub.servers) {
+    if (!seen.has(srv.id)) {
+      picked.push(srv);
+      seen.add(srv.id);
+      if (picked.length >= limit) break;
+    }
+  }
+  return picked;
 }
 
 // ---------------------------------------------------------------------------
@@ -266,6 +321,7 @@ function renderHome() {
   $("#quota").textContent = quotaText || "—";
   const mode = settingsEdits.mode ?? (on ? status.mode : data?.settings.mode) ?? "tun";
   $$("[data-mode]").forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
+  if (on && !paused && recordRecentServer(status?.selected ?? data?.selected)) renderHomeServers();
   renderSideOnly();
 }
 
@@ -316,6 +372,7 @@ async function poll() {
       await reload();
     }
     if (status.running && !status.paused) {
+      if (recordRecentServer(status.selected) && view === "home") renderHomeServers();
       lastUptime = duration(Math.max(0, Math.floor(Date.now() / 1000) - status.started_at));
       if (!status.busy && !status.checking && !delayProbing && (liveLatency === null || ++delayTick % 15 === 0)) {
         delayProbing = true;
@@ -358,12 +415,18 @@ async function poll() {
 function renderSideOnly() {
   const foot = $("#side-status");
   const on = !!status?.running && !status?.paused;
+  const connecting = !!status?.busy || (on && !!status?.checking);
+  const connected = on && !status?.busy && !status?.checking;
   foot.classList.toggle("on", on);
   foot.classList.toggle("busy", !!status?.busy);
   document.body.classList.toggle("on", on);
+  document.body.classList.toggle("nav-connecting", connecting);
+  document.body.classList.toggle("nav-connected", connected);
   $("#side-note").textContent = status?.paused ? "Пауза"
+    : status?.busy ? "Подключение…"
+    : on && status?.checking ? "Проверка соединения…"
     : on ? `Подключено · ${status.selected_name ?? ""}`
-    : status?.busy ? "Подключение…" : "Не подключено";
+    : "Не подключено";
   const count = data?.subscriptions?.length ?? 0;
   const badge = $("#sub-count");
   if (badge) {
@@ -427,6 +490,23 @@ function pruneServerCaches() {
   for (const id of Object.keys(pings)) {
     if (!current.has(id)) delete pings[id];
   }
+  const subById = new Map(data.subscriptions.map((sub) => [sub.id, new Set(sub.servers.map((s) => s.id))]));
+  let recentChanged = false;
+  for (const [subId, ids] of Object.entries(recentServers)) {
+    const valid = subById.get(subId);
+    if (!valid) {
+      delete recentServers[subId];
+      recentChanged = true;
+    } else {
+      const filtered = ids.filter((id) => valid.has(id));
+      if (filtered.length !== ids.length) {
+        if (filtered.length) recentServers[subId] = filtered;
+        else delete recentServers[subId];
+        recentChanged = true;
+      }
+    }
+  }
+  if (recentChanged) saveRecentServers();
   if (!current.has(openIpMenu)) openIpMenu = addingIpFor = null;
 }
 
@@ -434,25 +514,40 @@ function serverSig(s) {
   return `${s.address}|${(s.extra_addresses ?? []).join(",")}|${(s.auto_addresses ?? []).join(",")}`;
 }
 
-async function ensureServerIps(s) {
+const isIpLiteral = (addr) => {
+  const s = String(addr ?? "").trim();
+  return /^(?:\d{1,3}\.){3}\d{1,3}$/.test(s) || s.includes(":");
+};
+
+async function ensureServerIps(s, force = false) {
   if (!s || !(s.outbound || s.xray)) return false;
   const sig = serverSig(s);
   const cached = serverIps.get(s.id);
-  if (cached && cached.sig === sig) return false;
-  if (ipsBusy.has(s.id)) return false;
-  ipsBusy.add(s.id);
-  try {
-    const list = (await invoke("server_ips", { id: s.id })) ?? [];
-    const current = findServer(s.id);
-    if (!current || serverSig(current) !== sig) return false;
-    const prevJson = JSON.stringify(cached?.list ?? []);
-    serverIps.set(s.id, { sig, list });
-    return prevJson !== JSON.stringify(list);
-  } catch {
-    return false;
-  } finally {
-    ipsBusy.delete(s.id);
+  if (!force && cached && cached.sig === sig) return false;
+  const existing = ipsInFlight.get(s.id);
+  if (existing) {
+    const res = await existing;
+    if (!force) return res;
   }
+  const task = (async () => {
+    ipsBusy.add(s.id);
+    try {
+      const list = (await invoke("server_ips", { id: s.id })) ?? [];
+      const current = findServer(s.id);
+      if (!current || serverSig(current) !== sig) return false;
+      const prev = serverIps.get(s.id);
+      const prevJson = JSON.stringify(prev?.list ?? []);
+      serverIps.set(s.id, { sig, list });
+      return prevJson !== JSON.stringify(list);
+    } catch {
+      return false;
+    } finally {
+      ipsBusy.delete(s.id);
+      if (ipsInFlight.get(s.id) === task) ipsInFlight.delete(s.id);
+    }
+  })();
+  ipsInFlight.set(s.id, task);
+  return task;
 }
 
 /** Собрать адреса видимых серверов ограниченными пачками, не забивая DNS сотнями запросов разом. */
@@ -461,7 +556,7 @@ async function refreshServerIps() {
   const sub = data.subscriptions.find((s) => s.id === activeSub);
   const visible = view === "servers"
     ? ($("#server-search")?.value.trim() ? data.subscriptions.flatMap((g) => g.servers) : (sub?.servers ?? []))
-    : (sub?.servers ?? []).slice(0, 6);
+    : homeServersFor(sub, 6);
   const queue = visible.filter((s) => (s.outbound || s.xray) && serverIps.get(s.id)?.sig !== serverSig(s));
   if (!queue.length) return;
   let changed = false;
@@ -473,7 +568,10 @@ async function refreshServerIps() {
     }
   });
   await Promise.all(workers);
-  if (changed && (view === "home" || view === "servers")) rerenderServers();
+  if (changed && (view === "home" || view === "servers")) {
+    rerenderServers();
+    if (openIpMenu) pingServerIps(openIpMenu);
+  }
 }
 
 async function toggleIpMenu(id) {
@@ -482,9 +580,18 @@ async function toggleIpMenu(id) {
   rerenderServers();
   if (!openIpMenu) return;
   const s = findServer(id);
-  if (s && serverIps.get(id)?.sig !== serverSig(s)) {
-    await ensureServerIps(s);
-    if (openIpMenu === id) rerenderServers();
+  if (s) {
+    const cached = serverIps.get(id);
+    const sig = serverSig(s);
+    const needsRefresh = !cached
+      || cached.sig !== sig
+      || !cached.list.length
+      || cached.list.some((o) => !o.ip)
+      || (cached.list.length <= 1 && !isIpLiteral(s.address));
+    if (needsRefresh) {
+      await ensureServerIps(s, true);
+      if (openIpMenu === id) rerenderServers();
+    }
   }
   if (openIpMenu === id) pingServerIps(id);
 }
@@ -494,14 +601,19 @@ async function pingServerIps(id) {
   const s = findServer(id);
   if (!s) return;
   const udp = ["hysteria2", "tuic", "hysteria"].includes(s.protocol);
-  for (const o of serverIpsFor(s)) {
+  const list = [...serverIpsFor(s)];
+  if (s.pinned_ip && !list.some((o) => (o.ip || o.host) === s.pinned_ip)) {
+    list.push({ host: "", ip: s.pinned_ip });
+  }
+  for (const o of list) {
     const ip = o.ip || o.host;
+    if (!ip) continue;
     const key = `${id}|${ip}`;
     if (key in ipPings || ipsBusy.has(key)) continue;
     if (udp) { ipPings[key] = -1; paintIpPings(); continue; }
     ipsBusy.add(key);
     const cached = serverIps.get(id);
-    invoke("ping_ip", { host: ip, port: s.port })
+    invoke("ping_ip", { host: ip, port: o.port || s.port })
       .catch(() => 0)
       .then((ms) => { if (serverIps.get(id) === cached) ipPings[key] = ms ?? 0; })
       .finally(() => { ipsBusy.delete(key); paintIpPings(); });
@@ -524,7 +636,10 @@ function paintIpPings() {
 /** Раскрывающийся список адресов под плиткой сервера. */
 function ipDropHtml(s) {
   const ap = pingHtml(s.id);
-  const list = serverIpsFor(s);
+  const list = [...serverIpsFor(s)];
+  if (s.pinned_ip && !list.some((o) => (o.ip || o.host) === s.pinned_ip)) {
+    list.unshift({ host: "", ip: s.pinned_ip });
+  }
   const rows = [`
     <button type="button" class="ip-row ${!s.pinned_ip ? "on" : ""}" data-ip-pick="${esc(s.id)}" data-ip="">
       <span class="radio"></span><span class="lbl">Авто · выбрать лучший адрес</span>
@@ -543,9 +658,10 @@ function ipDropHtml(s) {
       else if (!v) { cls = "bad"; text = "нет ответа"; }
       else { cls = v < 200 ? "good" : v < 500 ? "mid" : "bad"; text = `${v} мс`; }
     }
+    const tip = `${o.host || target}${o.port ? `:${o.port}` : ""}`;
     rows.push(`
     <div class="ip-row-wrap">
-      <button type="button" class="ip-row ${s.pinned_ip === target ? "on" : ""}" data-ip-pick="${esc(s.id)}" data-ip="${esc(target)}" title="${esc(o.host || target)}">
+      <button type="button" class="ip-row ${s.pinned_ip === target ? "on" : ""}" data-ip-pick="${esc(s.id)}" data-ip="${esc(target)}" title="${esc(tip)}">
         <span class="radio"></span><span class="lbl mono">${esc(target)}</span>
         <span class="ping ${cls}" data-ipping="${esc(`${s.id}|${target}`)}">${esc(text)}</span>
       </button>
@@ -619,7 +735,9 @@ function wireIpAddInput() {
 
 function renderHomeServers() {
   const group = data.subscriptions.find(s => s.id === activeSub);
-  const servers = (group?.servers ?? []).slice(0, 6);
+  const servers = homeServersFor(group, 6);
+  const hasRecent = !!group && (recentServers[group.id] ?? []).some((id) => group.servers.some((s) => s.id === id));
+  $("#home-servers-title").textContent = hasRecent ? "Недавние серверы" : "Серверы";
   $("#home-server-list").innerHTML = servers.map((s) => serverBlockHtml(s)).join("")
     || '<div class="empty">Добавьте подписку, чтобы здесь появились серверы.</div>';
   if (addingIpFor) wireIpAddInput();
@@ -665,6 +783,14 @@ function matchingServers(sub, query) {
 }
 $("#server-search").oninput = () => { renderServers(); refreshServerIps(); };
 $("#ping-btn").onclick = () => { if (activeSub) runPing(activeSub); };
+$("#sub-tabs").addEventListener("wheel", (e) => {
+  const el = e.currentTarget;
+  if (el.scrollWidth <= el.clientWidth) return;
+  if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+    el.scrollLeft += e.deltaY;
+    e.preventDefault();
+  }
+}, { passive: false });
 
 /** Карточка подписки в сетке .sub-grid. */
 function subCardHtml(sub) {
@@ -718,10 +844,19 @@ function renderServers() {
       <span class="tile-body"><span class="tile-name"><b>Автовыбор+</b></span><small>лучший сервер из всех подписок</small></span>
     </div>` : "";
 
-  $("#sub-tabs").innerHTML = subs.map(subCardHtml).join("");
+  const tabsEl = $("#sub-tabs");
+  const prevScroll = tabsEl.scrollLeft;
+  tabsEl.innerHTML = subs.map(subCardHtml).join("");
+  tabsEl.scrollLeft = prevScroll;
   $$("#sub-tabs .sub-card").forEach((card) => {
     const sub = subs.find((s) => s.id === card.dataset.sub);
-    const pick = () => { activeSub = sub.id; renderServers(); refreshServerIps(); };
+    const pick = () => {
+      activeSub = sub.id;
+      renderServers();
+      refreshServerIps();
+      const activeCard = $(`#sub-tabs .sub-card[data-sub="${CSS.escape(sub.id)}"]`);
+      activeCard?.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "nearest" });
+    };
     card.onclick = (e) => { if (!e.target.closest("button")) pick(); };
     card.onkeydown = (e) => {
       if ((e.key === "Enter" || e.key === " ") && !e.target.closest("button")) { e.preventDefault(); pick(); }
@@ -1398,7 +1533,7 @@ const FIELDS = [
 const CHECKS = [
   ["#s-ipv6", "ipv6"], ["#s-lan", "allow_lan"], ["#s-auto", "auto_connect"], ["#s-autostart", "autostart"],
   ["#s-killswitch", "kill_switch"], ["#s-fallback", "tun_fallback"], ["#s-notify", "notification"],
-  ["#s-autoswitch", "auto_switch"],
+  ["#s-autoswitch", "auto_switch"], ["#s-block-ads", "block_ads"],
 ];
 
 const settingsEdits = {};
@@ -1577,6 +1712,12 @@ function orderChanged() {
 }
 $("#order-dialog").onclose = flushSettings;
 $("#s-autoswitch").onchange = (e) => ($("#order-open").disabled = !e.target.checked);
+function syncAdGuardDnsField(on) {
+  const input = $("#s-dns-remote");
+  input.disabled = !!on;
+  input.title = on ? "Используется AdGuard DNS (выключите блокировку рекламы, чтобы задать свой DNS)" : "";
+}
+$("#s-block-ads").addEventListener("change", (e) => syncAdGuardDnsField(e.target.checked));
 
 function renderSettings() {
   renderProtection();
@@ -1586,6 +1727,7 @@ function renderSettings() {
   $("#order-open").disabled = !s.auto_switch;
   for (const [sel, key] of FIELDS) if ($(sel).value !== String(s[key])) $(sel).value = s[key];
   for (const [sel, key] of CHECKS) $(sel).checked = s[key];
+  syncAdGuardDnsField(s.block_ads);
   $("#lan-info").hidden = !s.allow_lan;
   if (s.allow_lan) showLanAddresses(s.lan_port);
   if (isAndroid() && !renderSettings.battery) { renderSettings.battery = true; renderBattery(); }

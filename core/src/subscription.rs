@@ -159,6 +159,14 @@ fn servers_from_xray_json(v: &Value, seed: &str) -> Vec<Server> {
         let main = crate::xray::primary(&ob);
         let (address, port) = crate::xray::outbound_endpoint(main);
         let transport = crate::xray::outbound_label(main);
+        let mut auto_addresses = vec![];
+        for (ep_addr, _) in crate::xray::balancer_endpoints(&ob) {
+            if !ep_addr.eq_ignore_ascii_case(&address)
+                && !auto_addresses.iter().any(|x: &String| x.eq_ignore_ascii_case(&ep_addr))
+            {
+                auto_addresses.push(ep_addr);
+            }
+        }
         out.push(Server {
             id: server_id(&format!("{seed}|xray|{key}")),
             name,
@@ -172,7 +180,7 @@ fn servers_from_xray_json(v: &Value, seed: &str) -> Vec<Server> {
             error: None,
             pinned_ip: None,
             extra_addresses: vec![],
-            auto_addresses: vec![],
+            auto_addresses,
         });
     }
     out
@@ -336,22 +344,54 @@ pub async fn fetch_text(url: &str, user_agent: &str, via_proxy: Option<&str>) ->
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-/// Эндпоинты (адреса серверов) одного конфига Xray: все vnext/servers всех
-/// прокси-outbound'ов. DNS-адреса вида `tcp://…` пропускаются.
+/// Эндпоинты (адреса серверов) одного конфига Xray: плоский `settings.address`
+/// и `vnext`/`servers` всех выходных прокси-outbound'ов. Промежуточные реле
+/// цепочек (`dialerProxy` / `proxySettings`) исключаются, чтобы общий ретранслятор
+/// не склеивал разные страны в конфиг-«помойку». DNS-адреса `tcp://…` пропускаются.
 fn config_endpoints(c: &Value) -> Vec<String> {
     let mut out = vec![];
     let Some(list) = c.get("outbounds").and_then(|o| o.as_array()) else { return out };
+    let mut relays = HashSet::new();
     for ob in list {
+        if let Some(t) = ob.pointer("/streamSettings/sockopt/dialerProxy").and_then(|t| t.as_str()) {
+            relays.insert(t.to_string());
+        }
+        if let Some(t) = ob.pointer("/proxySettings/tag").and_then(|t| t.as_str()) {
+            relays.insert(t.to_string());
+        }
+    }
+    let is_proxy = |ob: &&Value| {
         let proto = ob.get("protocol").and_then(|p| p.as_str()).unwrap_or("");
-        if !matches!(proto, "vless" | "vmess" | "trojan" | "shadowsocks" | "hysteria") {
-            continue;
+        matches!(proto, "vless" | "vmess" | "trojan" | "shadowsocks" | "hysteria")
+    };
+    let non_relay: Vec<&Value> = list
+        .iter()
+        .filter(is_proxy)
+        .filter(|ob| {
+            let tag = ob.get("tag").and_then(|t| t.as_str()).unwrap_or("");
+            tag.is_empty() || !relays.contains(tag)
+        })
+        .collect();
+    let targets: Vec<&Value> = if non_relay.is_empty() {
+        list.iter().filter(is_proxy).collect()
+    } else {
+        non_relay
+    };
+    let mut push = |a: &str| {
+        let a = a.trim();
+        if !a.is_empty() && !a.contains("://") && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(a)) {
+            out.push(a.to_string());
+        }
+    };
+    for ob in targets {
+        if let Some(a) = ob.pointer("/settings/address").and_then(|a| a.as_str()) {
+            push(a);
         }
         for key in ["vnext", "servers"] {
             let Some(arr) = ob.get("settings").and_then(|s| s.get(key)).and_then(|a| a.as_array()) else { continue };
             for e in arr {
-                let Some(a) = e.get("address").and_then(|a| a.as_str()) else { continue };
-                if !a.contains("://") && !out.iter().any(|x| x == a) {
-                    out.push(a.to_string());
+                if let Some(a) = e.get("address").and_then(|a| a.as_str()) {
+                    push(a);
                 }
             }
         }
@@ -459,7 +499,7 @@ fn host_port(url: &str) -> Option<(String, u16)> {
 
 /// IPv4-адреса домена через DNS-over-HTTPS (Cloudflare, Google) — по IP, без
 /// обычного DNS.
-async fn doh_resolve(host: &str) -> Vec<std::net::IpAddr> {
+pub async fn doh_resolve(host: &str) -> Vec<std::net::IpAddr> {
     let Ok(client) = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(6))
@@ -575,5 +615,58 @@ mod tests {
         assert!(de.iter().any(|x| x == "de-alt"));
         // Один конфиг — сопоставлять не с чем.
         assert!(alternatives_from_configs(&serde_json::json!([cfg(&["a"])] )).is_empty());
+    }
+
+    #[test]
+    fn xray_json_balancer_populates_auto_addresses() {
+        let body = r#"[{
+            "remarks": "🇳🇱 Multi",
+            "outbounds": [
+                {"tag": "proxy-1", "protocol": "vless", "settings": {"address": "198.51.100.1", "port": 443, "id": "u"}},
+                {"tag": "proxy-2", "protocol": "vless", "settings": {"address": "198.51.100.2", "port": 443, "id": "u"}},
+                {"tag": "proxy-3", "protocol": "vless", "settings": {"address": "nl3.example.com", "port": 8443, "id": "u"}}
+            ],
+            "routing": {
+                "balancers": [{"tag": "auto", "selector": ["proxy-"]}],
+                "rules": [{"type": "field", "network": "tcp,udp", "balancerTag": "auto"}]
+            }
+        }]"#;
+        let f = parse_body(body, "x");
+        assert_eq!(f.servers.len(), 1);
+        assert_eq!(f.servers[0].address, "198.51.100.1");
+        assert_eq!(f.servers[0].auto_addresses, vec!["198.51.100.2", "nl3.example.com"]);
+    }
+
+    #[test]
+    fn alternatives_ignore_shared_relay_and_read_flat_address() {
+        let chained = |hosts: &[&str]| {
+            let mut obs = vec![serde_json::json!({
+                "tag": "shared-relay",
+                "protocol": "vless",
+                "settings": {"address": "ru-relay.example.com", "port": 443, "id": "r"}
+            })];
+            for (i, h) in hosts.iter().enumerate() {
+                obs.push(serde_json::json!({
+                    "tag": format!("exit-{i}"),
+                    "protocol": "vless",
+                    "settings": {"address": h, "port": 443, "id": "u"},
+                    "streamSettings": {"sockopt": {"dialerProxy": "shared-relay"}}
+                }));
+            }
+            serde_json::json!({"outbounds": obs})
+        };
+        // Шесть стран через одно общее реле — реле не должно превращать все конфиги в «помойку».
+        let arr = serde_json::json!([
+            chained(&["nl-1.example.com", "nl-2.example.com"]),
+            chained(&["de-1.example.com", "de-2.example.com"]),
+            chained(&["fi-1.example.com"]),
+            chained(&["lv-1.example.com"]),
+            chained(&["pl-1.example.com"]),
+            chained(&["us-1.example.com"]),
+        ]);
+        let map = alternatives_from_configs(&arr);
+        assert_eq!(map.get("nl-1.example.com").cloned().unwrap_or_default(), vec!["nl-2.example.com"]);
+        assert_eq!(map.get("de-1.example.com").cloned().unwrap_or_default(), vec!["de-2.example.com"]);
+        assert!(!map.contains_key("ru-relay.example.com"));
     }
 }

@@ -43,3 +43,9 @@ test("Android sharing requires a running listener, even when the preference is o
   assert.equal(summary({ ...android, paused: true }, settings).message, "");
   assert.equal(summary({ ...android, running: false }, settings).message, "");
 });
+
+test("AdGuard DNS ad blocking is reflected in DNS status only when enabled and live", () => {
+  assert.doesNotMatch(summary(tun, { block_ads: false }).dns, /AdGuard/);
+  assert.match(summary(tun, { block_ads: true }).dns, /AdGuard DNS/);
+  assert.doesNotMatch(summary({ ...tun, running: false }, { block_ads: true }).dns, /AdGuard/);
+});

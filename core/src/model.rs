@@ -306,6 +306,9 @@ pub struct Settings {
     /// DNS через VPN: `https://1.1.1.1/dns-query`, `tls://8.8.8.8`, `8.8.8.8`.
     #[serde(default = "dns_remote")]
     pub dns_remote: String,
+    /// Блокировка рекламы через AdGuard DNS поверх VPN (по умолчанию выключено).
+    #[serde(default)]
+    pub block_ads: bool,
     /// DNS напрямую: `77.88.8.8`, `https://dns.yandex.ru/dns-query` или `local`.
     #[serde(default = "dns_direct")]
     pub dns_direct: String,

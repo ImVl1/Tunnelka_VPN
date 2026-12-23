@@ -87,6 +87,8 @@ jobs:
           mkdir -p dist
           cp "$(find src-tauri/gen/android/app/build/outputs/apk -name '*release*.apk' | head -n1)" \
             "dist/Tunnelka_${VERSION}_android-arm64.apk"
+      - name: Тесты Android-плагина
+        run: (cd src-tauri/gen/android && sh ./gradlew :tauri-plugin-tunnelka-vpn:testDebugUnitTest --no-daemon)
       - uses: actions/upload-artifact@v4
         with:
           name: tunnelka-android

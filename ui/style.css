@@ -73,6 +73,7 @@ img, svg { -webkit-user-drag: none; }
 button, input, textarea, select { font: inherit; color: inherit; letter-spacing: inherit; }
 button { cursor: pointer; background: none; border: 0; padding: 0; text-align: inherit; }
 button:disabled { opacity: .45; cursor: not-allowed; }
+input:disabled, select:disabled { opacity: .5; cursor: not-allowed; }
 :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 [hidden] { display: none !important; }
 h1, h2, h3, p { margin: 0; }
@@ -123,12 +124,57 @@ nav button {
   display: flex; align-items: center; gap: var(--g-md); padding: 8px 12px;
   border: 1px solid transparent; border-radius: var(--r-md);
   color: var(--on-surface-variant); font-size: 14px; line-height: 20px; font-weight: 500; letter-spacing: .1px;
-  transition: background-color .1s ease-out, color .1s ease-out;
+  transition: background-color .1s ease-out, color .1s ease-out, border-color .15s ease-out;
 }
 nav button span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 nav button:hover { background: var(--surface-container); color: var(--on-surface); }
 nav button.active { background: var(--surface-high); border-color: var(--outline-variant); color: var(--on-surface); }
 nav button.active .symbol { color: var(--primary); }
+@property --nav-border-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+@keyframes nav-border-flow {
+  to { --nav-border-angle: 360deg; }
+}
+@media (min-width: 701px) {
+  body:not(.p-android).nav-connected nav button[data-view="home"] {
+    border-color: var(--success);
+  }
+  body:not(.p-android).nav-connecting nav button[data-view="home"] {
+    position: relative;
+    border-color: transparent;
+  }
+  body:not(.p-android).nav-connecting nav button[data-view="home"]::before {
+    content: "";
+    position: absolute;
+    inset: -1px;
+    border-radius: inherit;
+    padding: 1.5px;
+    pointer-events: none;
+    background: conic-gradient(
+      from var(--nav-border-angle),
+      rgba(143, 211, 166, 0.18),
+      #8FD3A6 22%,
+      #52E591 36%,
+      rgba(143, 211, 166, 0.18) 54%,
+      #8FD3A6 78%,
+      rgba(143, 211, 166, 0.18) 100%
+    );
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    mask-composite: exclude;
+    animation: nav-border-flow 1.8s linear infinite;
+  }
+}
+@media (min-width: 701px) and (prefers-reduced-motion: reduce) {
+  body:not(.p-android).nav-connecting nav button[data-view="home"]::before {
+    animation: none;
+    background: rgba(143, 211, 166, 0.65);
+  }
+}
 .count {
   display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 6px;
   border-radius: 999px; background: var(--surface-highest); color: var(--on-surface);
@@ -435,10 +481,16 @@ input[type="search"]::-webkit-search-cancel-button {
   background: transparent; border: 0; border-radius: 0; font: 400 13px/18px var(--f-mono); white-space: nowrap;
 }
 .import-bar textarea:focus { border: 0; }
-.sub-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--g-lg); align-items: stretch; }
+.sub-grid {
+  display: flex; flex-wrap: nowrap; align-items: stretch; gap: var(--g-lg);
+  overflow-x: auto; overflow-y: hidden; scroll-snap-type: x proximity;
+  padding-bottom: 6px; -webkit-overflow-scrolling: touch;
+}
 .sub-grid:empty { display: none; }
 .sub-card {
-  display: flex; flex-direction: column; justify-content: space-between; gap: var(--g-lg); min-width: 0; height: 100%;
+  flex: 0 0 calc((100% - var(--g-lg)) / 2); min-width: 310px; max-width: 480px;
+  scroll-snap-align: start;
+  display: flex; flex-direction: column; justify-content: space-between; gap: var(--g-lg);
   padding: var(--g-xl); border-radius: var(--r-lg); cursor: pointer;
   background: var(--surface-container); border: 1px solid var(--outline-variant);
   transition: border-color .1s ease-out;
@@ -646,7 +698,9 @@ body.p-android .settings-section.android-only { flex-direction: column; }
 @media (max-width: 960px) and (min-width: 701px) {
   .side { width: 208px; }
   .telemetry { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .split-cols, .sub-grid { grid-template-columns: 1fr; }
+  .split-cols { grid-template-columns: 1fr; }
+  .sub-card { flex: 0 0 82%; min-width: 280px; }
+  .sub-card:only-child { flex: 0 0 100%; max-width: 520px; }
   .hero-actions { align-items: flex-start; }
 }
 
@@ -719,8 +773,10 @@ body.p-android .settings-section.android-only { flex-direction: column; }
   .import-bar { flex-wrap: wrap; padding: var(--g-md); }
   .import-bar textarea { flex-basis: calc(100% - 40px); }
   .import-bar .btn.primary { flex: 1; }
-  .sub-grid, .toggle-grid, .split-cols, .info-grid, .form { grid-template-columns: 1fr; }
-  .sub-card { padding: var(--g-lg); }
+  .toggle-grid, .split-cols, .info-grid, .form { grid-template-columns: 1fr; }
+  .sub-grid { gap: var(--g-md); }
+  .sub-card { flex: 0 0 85%; min-width: 260px; max-width: none; padding: var(--g-lg); }
+  .sub-card:only-child { flex: 0 0 100%; }
   #view-split .seg, #log-filter { width: 100%; }
   .seg button { flex: 1; padding: 6px 8px; overflow: hidden; text-overflow: ellipsis; }
   .rule-form-row { flex-direction: column; }
