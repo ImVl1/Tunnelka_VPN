@@ -323,6 +323,59 @@ fn process_fields(apps: &[String]) -> Map<String, Value> {
     r
 }
 
+/// Строит правило sing-box для набора процессов `fields`.
+/// Когда в списке смешаны имена (`process_name`), пути (`process_path`) и папки
+/// (`process_path_regex`), поля объединяются через `logical OR`, а не `AND`.
+fn process_rule(fields: &Map<String, Value>, extra_match: &[(&str, Value)], target: (&str, Value)) -> Value {
+    let app_cond = if fields.len() <= 1 {
+        Value::Object(fields.clone())
+    } else {
+        let branches: Vec<Value> = fields
+            .iter()
+            .map(|(k, v)| Value::Object(Map::from_iter([(k.clone(), v.clone())])))
+            .collect();
+        json!({"type": "logical", "mode": "or", "rules": branches})
+    };
+    if fields.len() <= 1 {
+        let mut obj = fields.clone();
+        for (k, v) in extra_match {
+            obj.insert((*k).into(), v.clone());
+        }
+        obj.insert(target.0.into(), target.1);
+        Value::Object(obj)
+    } else if extra_match.is_empty() {
+        let mut obj = app_cond.as_object().unwrap().clone();
+        obj.insert(target.0.into(), target.1);
+        Value::Object(obj)
+    } else {
+        let mut extra_obj = Map::new();
+        for (k, v) in extra_match {
+            extra_obj.insert((*k).into(), v.clone());
+        }
+        let mut obj = Map::new();
+        obj.insert("type".into(), json!("logical"));
+        obj.insert("mode".into(), json!("and"));
+        obj.insert("rules".into(), json!([app_cond, Value::Object(extra_obj)]));
+        obj.insert(target.0.into(), target.1);
+        Value::Object(obj)
+    }
+}
+
+/// Известные IP публичных DoH-резолверов: в Windows TUN-режиме «Только выбранные»
+/// запрещаем `svchost.exe` ходить к ним напрямую в обход `hijack-dns`.
+const PUBLIC_DOH_CIDRS: &[&str] = &[
+    "1.1.1.1/32",
+    "1.0.0.1/32",
+    "8.8.8.8/32",
+    "8.8.4.4/32",
+    "9.9.9.9/32",
+    "149.112.112.112/32",
+    "94.140.14.14/32",
+    "94.140.15.15/32",
+    "77.88.8.8/32",
+    "77.88.8.1/32",
+];
+
 fn regex_escape(s: &str) -> String {
     let mut out = String::new();
     for c in s.chars() {
@@ -824,12 +877,19 @@ pub fn build(input: &BuildInput) -> Result<Built, String> {
         dns_rules.append(&mut ru_dns);
     }
     if app_split {
-        let mut r = apps.clone();
-        r.insert(
-            "server".into(),
-            json!(if include_mode { "dns-remote" } else { "dns-direct" }),
-        );
-        dns_rules.push(Value::Object(r));
+        dns_rules.push(process_rule(
+            &apps,
+            &[],
+            ("server", json!(if include_mode { "dns-remote" } else { "dns-direct" })),
+        ));
+    }
+    if include_mode && !android && input.mode == Mode::Tun {
+        // В Windows системный DNS-клиент (Dnscache / svchost.exe) выполняет
+        // DNS-запросы от имени всех приложений, включая выбранные для VPN.
+        // Адреса VPN-серверов, правила сайтов и российские домены уже направлены
+        // в dns-direct выше; остальные запросы svchost.exe идут через dns-remote,
+        // чтобы у выбранных приложений не было утечки DNS напрямую.
+        dns_rules.push(json!({"process_name": ["svchost.exe"], "server": "dns-remote"}));
     }
     dns_rules.append(&mut ru_dns);
     let dns = json!({
@@ -895,6 +955,22 @@ pub fn build(input: &BuildInput) -> Result<Built, String> {
     if !st.ipv6 {
         rules.push(json!({"ip_version": 6, "action": "reject"}));
     }
+    if include_mode && !android && input.mode == Mode::Tun {
+        // Не даём системному DNS-клиенту Windows (svchost.exe) обходить hijack-dns
+        // через прямые DoT (853) или DoH к публичным резолверам: при отказе Windows
+        // переходит на обычный DNS, который перехватывается и делится по правилам.
+        rules.push(json!({
+            "process_name": ["svchost.exe"],
+            "port": 853,
+            "action": "reject"
+        }));
+        rules.push(json!({
+            "process_name": ["svchost.exe"],
+            "port": 443,
+            "ip_cidr": PUBLIC_DOH_CIDRS,
+            "action": "reject"
+        }));
+    }
     if xray_used && !android {
         // Сам Xray ходит к серверам напрямую (в режиме TUN его трафик тоже
         // попадает в sing-box — без этого правила получится петля).
@@ -945,33 +1021,32 @@ pub fn build(input: &BuildInput) -> Result<Built, String> {
     if include_mode {
         // Только выбранные приложения идут через VPN, но российские сайты и у
         // них — напрямую (остальные приложения и так идут напрямую).
-        for mut rule in ru_rules.drain(..) {
+        for rule in ru_rules.drain(..) {
             if rule["outbound"] == json!(TAG_DIRECT) {
                 rules.push(rule);
             } else {
                 // google.ru и т.п. — через VPN только для выбранных приложений.
-                let o = rule.as_object_mut().unwrap();
-                for (k, v) in apps.iter() {
-                    o.insert(k.clone(), v.clone());
-                }
-                rules.push(rule);
+                let mut o = rule.as_object().unwrap().clone();
+                let outbound = o.remove("outbound").unwrap_or_else(|| json!(TAG_PROXY));
+                let extra: Vec<(String, Value)> = o.into_iter().collect();
+                let refs: Vec<(&str, Value)> = extra.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+                rules.push(process_rule(&apps, &refs, ("outbound", outbound)));
             }
         }
     }
     if app_split {
         if include_mode {
-            let mut q = apps.clone();
-            q.insert("network".into(), json!("udp"));
-            q.insert("port".into(), json!(443));
-            q.insert("action".into(), json!("reject"));
-            rules.push(Value::Object(q));
+            rules.push(process_rule(
+                &apps,
+                &[("network", json!("udp")), ("port", json!(443))],
+                ("action", json!("reject")),
+            ));
         }
-        let mut r = apps.clone();
-        r.insert(
-            "outbound".into(),
-            json!(if include_mode { TAG_PROXY } else { TAG_DIRECT }),
-        );
-        rules.push(Value::Object(r));
+        rules.push(process_rule(
+            &apps,
+            &[],
+            ("outbound", json!(if include_mode { TAG_PROXY } else { TAG_DIRECT })),
+        ));
     }
     rules.append(&mut ru_rules);
 
@@ -1577,5 +1652,76 @@ mod tests {
         assert!(names.contains(&"multi-2.example.com"));
         assert!(names.contains(&"custom.example.com"));
         assert!(!names.contains(&"198.51.100.5"), "IP-адреса не должны попадать в domain-правило");
+    }
+
+    #[test]
+    fn windows_tun_include_mode_routes_svchost_dns_through_vpn_after_ru_direct() {
+        let mut st = Settings::default();
+        st.mode = Mode::Tun;
+        st.split.app_mode = AppMode::Include;
+        st.split.apps_include = vec!["chrome.exe".into(), "Telegram.exe".into()];
+        st.split.ru_direct = true;
+        let s = servers();
+        let r = rt();
+        let cfg = build(&input(&st, &s, &s[0].id, &r)).unwrap().singbox;
+        let dns_rules = cfg["dns"]["rules"].as_array().unwrap();
+
+        let server_pos = dns_rules
+            .iter()
+            .position(|r| r["server"] == "dns-direct" && r["domain"].to_string().contains("a.example.com"))
+            .expect("server hosts stay on dns-direct");
+        let ru_pos = dns_rules
+            .iter()
+            .position(|r| r["server"] == "dns-direct" && r["domain_suffix"].to_string().contains(".ru"))
+            .expect("russian domains stay on dns-direct");
+        let apps_pos = dns_rules
+            .iter()
+            .position(|r| r["server"] == "dns-remote" && r["process_name"].to_string().contains("chrome.exe"))
+            .expect("included apps use dns-remote");
+        let svchost_pos = dns_rules
+            .iter()
+            .position(|r| r["server"] == "dns-remote" && r["process_name"].to_string().contains("svchost.exe"))
+            .expect("svchost.exe uses dns-remote in Windows TUN include mode");
+
+        assert!(server_pos < svchost_pos);
+        assert!(ru_pos < svchost_pos);
+        assert!(apps_pos < svchost_pos);
+
+        // Обычный трафик svchost.exe НЕ направляется в VPN (кроме блокировки обхода DoT/DoH).
+        let route_rules = cfg["route"]["rules"].as_array().unwrap();
+        assert!(!route_rules.iter().any(|r| {
+            r["outbound"] == TAG_PROXY && r["process_name"].to_string().contains("svchost.exe")
+        }));
+        assert!(route_rules.iter().any(|r| {
+            r["action"] == "reject" && r["port"] == 853 && r["process_name"].to_string().contains("svchost.exe")
+        }));
+        assert!(route_rules.iter().any(|r| {
+            r["action"] == "reject" && r["port"] == 443 && r["process_name"].to_string().contains("svchost.exe")
+        }));
+        assert_eq!(cfg["route"]["final"], TAG_DIRECT);
+    }
+
+    #[test]
+    fn mixed_app_matchers_use_logical_or() {
+        let mut st = Settings::default();
+        st.split.app_mode = AppMode::Include;
+        st.split.apps_include = vec!["chrome.exe".into(), "C:\\Games\\".into()];
+        let s = servers();
+        let r = rt();
+        let cfg = build(&input(&st, &s, &s[0].id, &r)).unwrap().singbox;
+        let dns_rules = cfg["dns"]["rules"].as_array().unwrap();
+        let app_dns = dns_rules
+            .iter()
+            .find(|r| r["type"] == "logical" && r["mode"] == "or" && r["server"] == "dns-remote")
+            .expect("mixed app DNS rule should use logical OR");
+        assert!(app_dns["rules"].to_string().contains("chrome.exe"));
+        assert!(app_dns["rules"].to_string().contains("Games"));
+        let route_rules = cfg["route"]["rules"].as_array().unwrap();
+        let app_route = route_rules
+            .iter()
+            .find(|r| r["type"] == "logical" && r["mode"] == "or" && r["outbound"] == TAG_PROXY)
+            .expect("mixed app route rule should use logical OR");
+        assert!(app_route["rules"].to_string().contains("chrome.exe"));
+        assert!(app_route["rules"].to_string().contains("Games"));
     }
 }
